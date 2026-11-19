@@ -43,10 +43,10 @@ PILLAR = 7.0          # square pillar under each switch
 # Floor vent pattern: sealed against moisture, kept as a RECESS_D deep decorative
 # pattern on the outside, and extended over the old pin-header slits (no headers on
 # the remote's XIAO, wires are soldered to the pads).
-FLOOR_BOTTOM = -8.726                            # measured: outer floor face
+FLOOR_BOTTOM = -8.68    # source floor has ~0.04 mm repair noise near the old slits: shaved flat here
 RECESS_D = 0.6                                   # 3 layers at 0.2 mm
 SEAL = (-8.0, 12.6, 24.5, 44.0)                  # x0,x1,y0,y1 of the region sealed from inside
-SLITS = [(-7.9, 12.0, 24.7, 28.4), (-7.9, 12.0, 40.0, 43.7)]
+SLITS = [(-8.3, 12.8, 24.3, 28.8), (-8.3, 12.8, 39.6, 44.1)]   # slit + its bottom chamfer, with margin
 SLOT_LEN, SLOT_W = 3.2, 1.2                      # measured from the source vents
 EVEN_X = [-6.16, -1.96, 2.27, 6.58, 10.77]       # rows at y 29.97, 34.21, 38.45
 ODD_X = [-4.03, 0.21, 4.41, 8.65]                # rows at y 32.09, 36.33
@@ -122,12 +122,13 @@ def build():
     z_seal = FLOOR_BOTTOM + RECESS_D
     tub = to_mf(bot) + cube(SEAL[0], SEAL[2], z_seal, SEAL[1], SEAL[3], FLOOR_Z)
     for x0, x1, y0, y1 in SLITS:
-        tub += cube(x0, y0, FLOOR_BOTTOM, x1, y1, z_seal + 0.01)
+        tub += cube(x0, y0, FLOOR_BOTTOM - 0.1, x1, y1, z_seal + 0.01)   # trimmed flat below
     for y, xs in NEW_ROWS:
         for x in xs:
             tub -= stadium(x, y, FLOOR_BOTTOM - 0.1, z_seal)
     x0, x1, z0, z1 = SIDE_HOLE
     tub += cube(x0, WALL_Y - 1.2, z0, x1, WALL_Y, z1)
+    tub = tub.trim_by_plane([0, 0, 1], FLOOR_BOTTOM)   # one flat underside, no micro-steps
     bot = to_tm(tub)
 
     prof = section_profile(bot)
