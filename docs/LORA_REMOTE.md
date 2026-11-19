@@ -75,9 +75,16 @@ blinks green on each echo. Walk to where you will use it.
 
 ## Relay
 
-Mount in the junction box near the gates: HLK-10M05 5 V → XIAO 5V/GND, 5×20 mm
-fuse (T500mA, or 1 A fast) and 14D471K varistor on the mains side, antenna outside
-the box. It needs the house Wi-Fi.
+Same XIAO kit and the same printed case as the remotes, **without a battery**,
+powered all the time through USB-C from any decent 5 V phone charger (1 A or more).
+No Hi-Link, fuse or varistor needed: the charger is the certified mains part.
+Its unused button/LED/switch holes can take caps or stay open (it lives indoors).
+The XIAO's charge LED may flicker with no battery fitted: harmless.
+
+Put it **anywhere with house Wi-Fi** (it reaches the gates over Wi-Fi), as high as
+practical and towards the road/gates, with the antenna vertical: the remotes need
+LoRa range to it from where you press, e.g. the car at the road. Check with the
+range test below before settling on a spot.
 
 Bench test without the gates — run a fake gate on the PC:
 

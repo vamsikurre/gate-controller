@@ -134,6 +134,10 @@ def build():
     y_in = float(np.float32(wv[np.abs(wv[:, 1] - (WALL_Y - 1.0)) < 0.05][:, 1].min()))
     y_out = float(np.float32(wv[:, 1].max()))
     tub += cube(x0, y_in, z0, x1, y_out, z1)
+    # lanyard slot through the side wall at the USB-end corner (x -11..-8.6, z -6..-2.4,
+    # wall y 23..25.5; the wall is solid from there to the USB opening at y 29.3): closed,
+    # the remote stands on this end in the car holder. Fill = the corner's own outer skin.
+    tub += to_mf(bot).hull() ^ cube(-11.5, 22.0, -6.1, -8.4, 25.8, -2.3)
     # SMA bulkhead (1/4"-36, 6.35 mm thread): the source's 6.5 mm hole prints too tight
     tub -= mf.Manifold.cylinder(8.0, SMA_HOLE / 2, SMA_HOLE / 2, 64).rotate([0, 90, 0]).translate([29.0, SMA_Y, SMA_Z])
     tub = tub.trim_by_plane([0, 0, 1], FLOOR_BOTTOM)   # one flat underside, no micro-steps
