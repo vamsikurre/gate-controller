@@ -32,7 +32,7 @@ static void test_each_packet_type_roundtrip(void)
     lr_msg_t h = { .type = LR_HELLO, .rid = 2 };
     memset(h.chal, 0x5A, LR_NONCE_LEN);
     size_t n = lr_encode(&h, KEY, buf);
-    assert(n == 18);
+    assert(n == 21);
     assert(lr_decode(buf, n, KEY, &d) == LR_OK && d.type == LR_HELLO && d.rid == 2 && d.chal[3] == 0x5A);
 
     lr_msg_t nn = { .type = LR_NONCE, .rid = 2 };
@@ -45,22 +45,60 @@ static void test_each_packet_type_roundtrip(void)
     lr_msg_t r = { .type = LR_REPLY, .rid = 1, .stage = LR_STAGE_FINAL, .result = LR_RES_CLOSED };
     memset(r.nonce, 0x3C, LR_NONCE_LEN);
     n = lr_encode(&r, KEY, buf);
-    assert(n == 20);
+    assert(n == 24);
     assert(lr_decode(buf, n, KEY, &d) == LR_OK);
     assert(d.type == LR_REPLY && d.stage == LR_STAGE_FINAL && d.result == LR_RES_CLOSED && d.nonce[0] == 0x3C);
 }
 
-static void test_any_flipped_byte_rejected(void)
+static void test_hello_carries_battery(void)
 {
-    lr_msg_t m = cmd_msg(), d;
     uint8_t buf[LR_MAX_PKT];
-    size_t n = lr_encode(&m, KEY, buf);
+    lr_msg_t d;
+    const uint16_t mv[] = { 3921, 0, 65535 };
+    for (int i = 0; i < 3; i++) {
+        lr_msg_t h = { .type = LR_HELLO, .rid = 1, .batt_mv = mv[i], .sver = 7 };
+        size_t n = lr_encode(&h, KEY, buf);
+        assert(n == 21);
+        assert(lr_decode(buf, n, KEY, &d) == LR_OK && d.batt_mv == mv[i] && d.sver == 7);
+    }
+}
+
+static void test_reply_carries_settings(void)
+{
+    uint8_t buf[LR_MAX_PKT];
+    lr_msg_t d;
+    lr_msg_t r = { .type = LR_REPLY, .rid = 2, .stage = LR_STAGE_ACK, .result = LR_RES_MOVING,
+                   .sver = 4, .s_tx_dbm = 14, .s_dclick_ms = 600 };
+    size_t n = lr_encode(&r, KEY, buf);
+    assert(n == 24);
+    assert(lr_decode(buf, n, KEY, &d) == LR_OK && d.sver == 4 && d.s_tx_dbm == 14 && d.s_dclick_ms == 600);
+    r.s_tx_dbm = -3;
+    n = lr_encode(&r, KEY, buf);
+    assert(lr_decode(buf, n, KEY, &d) == LR_OK && d.s_tx_dbm == -3);
+}
+
+static void assert_every_flip_rejected(const lr_msg_t *m)
+{
+    lr_msg_t d;
+    uint8_t buf[LR_MAX_PKT];
+    size_t n = lr_encode(m, KEY, buf);
     for (size_t i = 0; i < n; i++) {
         uint8_t t[LR_MAX_PKT];
         memcpy(t, buf, n);
         t[i] ^= 0x01;
         assert(lr_decode(t, n, KEY, &d) != LR_OK);
     }
+}
+
+static void test_any_flipped_byte_rejected(void)
+{
+    lr_msg_t m = cmd_msg();
+    assert_every_flip_rejected(&m);
+    lr_msg_t h = { .type = LR_HELLO, .rid = 1, .batt_mv = 3800, .sver = 2 };
+    assert_every_flip_rejected(&h);
+    lr_msg_t r = { .type = LR_REPLY, .rid = 1, .stage = LR_STAGE_FINAL, .result = LR_RES_OPEN,
+                   .sver = 3, .s_tx_dbm = 10, .s_dclick_ms = 500 };
+    assert_every_flip_rejected(&r);
 }
 
 static void test_wrong_key_rejected(void)
@@ -122,6 +160,8 @@ int main(void)
 {
     test_cmd_roundtrip();
     test_each_packet_type_roundtrip();
+    test_hello_carries_battery();
+    test_reply_carries_settings();
     test_any_flipped_byte_rejected();
     test_wrong_key_rejected();
     test_truncated_rejected();

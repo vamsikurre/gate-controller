@@ -84,3 +84,13 @@ float radio_rssi(void)
 {
     return s_radio ? s_radio->getRSSI() : 0.0f;
 }
+
+float radio_snr(void)
+{
+    return s_radio ? s_radio->getSNR() : 0.0f;
+}
+
+bool radio_set_power(int dbm)
+{
+    return s_radio && s_radio->setOutputPower(dbm) == RADIOLIB_ERR_NONE;
+}

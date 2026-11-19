@@ -151,9 +151,9 @@ static bool wait_msg(uint8_t type, const uint8_t *match, int stage, uint32_t ms,
 
 /* HELLO/NONCE/CMD/ACK, one round. Retries resend identical bytes; a lost-ACK
  * command is never re-issued under a new nonce (it could run twice). */
-static bool exchange(lr_gate_t gate, lr_cmd_t cmd, lr_msg_t *reply)
+static bool exchange(lr_gate_t gate, lr_cmd_t cmd, uint16_t batt_mv, lr_msg_t *reply)
 {
-    lr_msg_t h = { .type = LR_HELLO, .rid = RID };
+    lr_msg_t h = { .type = LR_HELLO, .rid = RID, .batt_mv = batt_mv };
     esp_fill_random(h.chal, LR_NONCE_LEN);
     uint8_t hello[LR_MAX_PKT];
     size_t hello_len = lr_encode(&h, KEY, hello);
@@ -177,11 +177,11 @@ static bool exchange(lr_gate_t gate, lr_cmd_t cmd, lr_msg_t *reply)
     return false;
 }
 
-static int run(lr_gate_t gate, lr_cmd_t cmd)
+static int run(lr_gate_t gate, lr_cmd_t cmd, uint16_t batt_mv)
 {
     for (;;) {
         lr_msg_t r;
-        if (!exchange(gate, cmd, &r)) return RM_NO_REPLY;
+        if (!exchange(gate, cmd, batt_mv, &r)) return RM_NO_REPLY;
         if (r.stage == LR_STAGE_FINAL || r.result != LR_RES_MOVING) return r.result;
 
         led_play(rm_led_for(LR_RES_MOVING));
@@ -223,7 +223,8 @@ void remote_main(void)
         go_to_sleep();
     }
 
-    rm_batt_t batt = rm_batt_classify(batt_mv());       /* before any TX load */
+    uint32_t mv = batt_mv();                            /* before any TX load */
+    rm_batt_t batt = rm_batt_classify(mv);
     if (batt == RM_BATT_CUTOFF_STATE) {
         led_play(rm_led_for(RM_BATT_CUTOFF));
         go_to_sleep();
@@ -246,7 +247,7 @@ void remote_main(void)
     lr_gate_t gate = read_gate();
     ESP_LOGI(TAG, "gate %s cmd %d", gate == LR_GATE_FRONT ? "front" : "back", cmd);
 
-    int outcome = radio_init() ? run(gate, cmd) : RM_NO_REPLY;
+    int outcome = radio_init() ? run(gate, cmd, mv > 65535 ? 65535 : (uint16_t)mv) : RM_NO_REPLY;
     led_play(rm_led_for(outcome));
     if (batt == RM_BATT_LOW_STATE) led_play(rm_led_for(RM_BATT_LOW));
     go_to_sleep();

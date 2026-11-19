@@ -2,10 +2,13 @@
  * proto.h — LoRa remote <-> relay packets. Pure C, host-testable.
  *
  * Wire layout (MAC = first LR_MAC_LEN bytes of HMAC-SHA256(key, all preceding bytes)):
- *   HELLO [type][rid][chal8][mac8]                 18 B  remote -> relay: "give me a nonce"
+ *   HELLO [type][rid][chal8][batt_mv u16][sver][mac8] 21 B  remote -> relay: "give me a nonce"
  *   NONCE [type][rid][chal8][nonce8][mac8]         26 B  relay  -> remote, echoes the challenge
  *   CMD   [type][rid][gate][cmd][nonce8][mac8]     20 B  remote -> relay, valid once, 10 s
- *   REPLY [type][rid][stage][result][nonce8][mac8] 20 B  relay  -> remote, bound to the nonce
+ *   REPLY [type][rid][stage][result][nonce8][sver][tx_dbm][dclick_ms u16][mac8]
+ *                                                  24 B  relay  -> remote, bound to the nonce
+ * u16 fields little endian. sver in HELLO = remote's settings version; in REPLY
+ * the settings block applies when sver != 0 (range-checked by the remote).
  * The type byte is inside the MAC, so one kind of packet cannot pass as another.
  * chal is the remote's fresh random challenge: a replayed old NONCE (and the old
  * replies bound to it) cannot fool a remote, which only accepts its own challenge.
@@ -39,6 +42,10 @@ typedef struct {
     uint8_t type, rid, gate, cmd, stage, result;
     uint8_t nonce[LR_NONCE_LEN];
     uint8_t chal[LR_NONCE_LEN];      /* HELLO and NONCE only */
+    uint16_t batt_mv;                /* HELLO */
+    uint8_t sver;                    /* HELLO: current; REPLY: offered (0 = none) */
+    int8_t s_tx_dbm;                 /* REPLY settings block */
+    uint16_t s_dclick_ms;
 } lr_msg_t;
 
 /* Serialise m (fields are not validated) and append its MAC. Returns the length. */

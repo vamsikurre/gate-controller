@@ -15,6 +15,8 @@ int   radio_recv(uint8_t *buf, size_t cap, uint32_t timeout_ms); /* bytes, 0 on 
 void  radio_sleep(void);                                      /* SX1262 sleep before deep sleep */
 int   radio_dio1_gpio(void);                                  /* for light-sleep wake */
 float radio_rssi(void);                                       /* of the last received packet */
+float radio_snr(void);                                        /* of the last received packet */
+bool  radio_set_power(int dbm);                               /* TX power, after radio_init */
 
 #ifdef __cplusplus
 }
