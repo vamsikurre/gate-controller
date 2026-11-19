@@ -12,3 +12,7 @@ firmware/managed_components/
 Thumbs.db
 .$state.drawio.bkp
 .$state.drawio.dtmp
+
+# Host unit-test binaries
+firmware/test_host/*.exe
+lora/test_host/*.exe
