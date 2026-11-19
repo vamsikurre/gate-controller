@@ -1,0 +1,41 @@
+/*
+ * remote_logic.h — remote decisions, pure C (host-tested in lora/test_host).
+ * LED patterns, battery thresholds, and counting OPEN presses for double-click.
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "proto.h"
+
+/* Colour bits: R=1, G=2, B=4; mixes for amber, cyan, purple. */
+typedef enum {
+    LED_OFF = 0, LED_R = 1, LED_G = 2, LED_B = 4,
+    LED_AMBER = 3, LED_CYAN = 6, LED_PURPLE = 5,
+} led_color_t;
+
+typedef struct {
+    led_color_t color;
+    uint8_t     count;
+    uint16_t    on_ms, off_ms;
+} led_blink_t;
+
+/* Outcomes that exist only on the remote, outside lr_result_t's range. */
+#define RM_NO_REPLY    100   /* relay never answered                     */
+#define RM_BATT_LOW    101   /* appended after any other pattern         */
+#define RM_BATT_CUTOFF 102   /* battery too low to transmit              */
+
+/* Blink pattern for an lr_result_t or RM_* outcome (spec LED table). */
+led_blink_t rm_led_for(int outcome);
+
+typedef enum { RM_BATT_OK, RM_BATT_LOW_STATE, RM_BATT_CUTOFF_STATE } rm_batt_t;
+
+/* < 1000 mV: no divider fitted / unreadable -> OK (never lock the remote out).
+ * < 3300 mV: CUTOFF. < 3500 mV: LOW. Else OK. */
+rm_batt_t rm_batt_classify(uint32_t mv);
+
+/* Presses in a sampled button trace (true = pressed). The trace starts with the
+ * wake press already held, which counts as press 1. A level change counts only
+ * once it holds for >= debounce samples. */
+int rm_count_presses(const bool *pressed, size_t n, size_t debounce);
