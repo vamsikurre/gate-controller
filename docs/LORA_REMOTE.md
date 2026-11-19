@@ -51,8 +51,8 @@ Re-generate after measuring parts: `python hardware/remote_case/make_case.py`.
    `python -c "import os;print(', '.join(hex(b) for b in os.urandom(16)))"`
 5. Build all three roles from the same `secrets.h`.
 
-Lost a remote: put a new random key in its `REMOTE_KEYS` slot and reflash the relay
-(and the replacement remote). The other remote keeps working.
+Lost a remote: on the relay page press **Disable** (or **New key**) for it. The other
+remote keeps working.
 
 ## Build and flash
 
@@ -88,6 +88,29 @@ python lora/tools/mock_gate.py --port 8080 --key test   # --fail-move, --start o
 Point `GATE_IP` at `"<pc-ip>:8080"` and `GATE_KEY` at `"test"`, flash the relay, then
 in `idf.py monitor` type `req front open` (also `close`, `partial`, `back`). The log
 shows `/go`, the ACK and the FINAL the remotes would get.
+
+## Relay page
+
+Open `http://<relay-ip>/` on the house Wi-Fi (the relay logs its IP; reserve it in
+the router like the gates). Any user name, password = `RELAY_PAGE_PASS` from
+`secrets.h`. If the relay cannot join Wi-Fi for 60 s it also runs a hotspot
+**LoRa-Relay** (same password): join it and open `http://192.168.4.1/`.
+
+- **Remotes**: last used (time, gate, command, result), battery (LOW below 3.5 V),
+  signal (RSSI / SNR of its last press). A sleeping remote can't be pinged: these
+  are from its last press.
+  - **Disable / Enable**: a disabled remote is ignored (red, one long blink).
+  - **New key**: makes a random key, shows it **once** in `secrets.h` format;
+    the remote stops working until reflashed with it. Use this for a lost remote.
+  - **Set key**: paste a key (32 hex), e.g. to match a remote you reflashed.
+- **Gates**: IP and link key per gate, **Test** calls the gate's `/status`.
+- **Wi-Fi / TX power**: saved now, applied after **Reboot**.
+- **Reset to defaults**: Wi-Fi, gates and TX power back to `secrets.h`. Remote
+  keys and enabled/disabled are kept, so a revoked remote stays revoked.
+
+Settings saved on the page win over `secrets.h`; editing `secrets.h` only changes
+a relay that has never saved that setting (or after Reset). USB console:
+`config reset` does the same as the button.
 
 ## LED
 

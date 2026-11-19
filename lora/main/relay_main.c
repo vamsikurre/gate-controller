@@ -34,6 +34,7 @@
 #include "radio.h"
 #include "relay_config.h"
 #include "relay_logic.h"
+#include "relay_web.h"
 
 static const char *TAG = "relay";
 
@@ -433,6 +434,7 @@ void relay_main(void)
     }
     cfg_init();
     wifi_start();
+    web_start();
     s_radio_ok = radio_init();
     if (!s_radio_ok) {
         ESP_LOGE(TAG, "radio init failed; console still works");
