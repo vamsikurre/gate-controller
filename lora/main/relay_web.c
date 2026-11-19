@@ -30,6 +30,8 @@ static char s_token[17];
 static char s_flash[192];          /* one-shot message for the next page view (already escaped) */
 static bool s_flash_err;
 
+static void no_framing(httpd_req_t *req);
+
 static const char *const GATE_NAME[] = { "front", "back" };
 static const char *const CMD_NAME[] = { "OPEN", "CLOSE", "PARTIAL" };
 static const char *const RES_NAME[] = { "-", "moving", "busy", "gate unreachable", "open", "closed", "stopped", "fault" };
@@ -109,6 +111,7 @@ static esp_err_t back_home(httpd_req_t *req)
     httpd_resp_set_status(req, "303 See Other");
     httpd_resp_set_hdr(req, "Location", "/");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    no_framing(req);
     return httpd_resp_sendstr(req, "");
 }
 
@@ -123,10 +126,17 @@ static int form_int(const char *body, const char *key, int lo, int hi, int fallb
     return n < lo || n > hi ? fallback : n;
 }
 
+static void no_framing(httpd_req_t *req)
+{
+    httpd_resp_set_hdr(req, "X-Frame-Options", "DENY");
+    httpd_resp_set_hdr(req, "Content-Security-Policy", "frame-ancestors 'none'");
+}
+
 static void page_start(httpd_req_t *req, const char *title)
 {
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    no_framing(req);
     out(req, "<!doctype html><html><head><meta charset=utf-8>"
              "<meta name=viewport content='width=device-width,initial-scale=1'><title>%s</title><style>"
              "body{font-family:system-ui,sans-serif;margin:16px;max-width:760px;color:#222;background:#fafafa}"
@@ -195,7 +205,17 @@ static void remote_card(httpd_req_t *req, int rid, const relay_cfg_t *c, time_t 
     out(req, "<form method=post action=/remote>");
     hidden_token(req);
     out(req, "<input type=hidden name=r value=%d><input type=hidden name=a value=setkey>"
-             "<input type=text name=k placeholder='32 hex chars' maxlength=32> <button>Set key</button></form></div>", rid);
+             "<input type=text name=k placeholder='32 hex chars' maxlength=32> <button>Set key</button></form>", rid);
+
+    const rm_settings_t *w = &c->rset[rid - 1];
+    const char *state = w->ver == 0 ? "<span class=muted>not set: remote uses its defaults (20 dBm, 400 ms)</span>"
+                      : r.sver == w->ver ? "<span class=ok>applied &#10003;</span>"
+                      : "<span class=low>pending</span> <span class=muted>(applies after the remote's next press)</span>";
+    out(req, "<br><form method=post action=/rset>");
+    hidden_token(req);
+    out(req, "<input type=hidden name=r value=%d>Remote TX <input type=number name=dbm min=2 max=22 value=%d> dBm "
+             "double-click <input type=number name=dc min=200 max=1000 step=50 value=%u> ms "
+             "<button>Save</button></form> %s</div>", rid, w->tx_dbm, w->dclick_ms, state);
 }
 
 static esp_err_t root_get(httpd_req_t *req)
@@ -317,6 +337,28 @@ static esp_err_t remote_post(httpd_req_t *req)
     return back_home(req);
 }
 
+static esp_err_t rset_post(httpd_req_t *req)
+{
+    char body[BODY_MAX];
+    if (!post_ok(req, body, sizeof body)) return ESP_OK;
+    int rid = form_int(body, "r", 1, 2, 0);
+    int dbm = form_int(body, "dbm", 2, 22, 0);
+    int dc = form_int(body, "dc", 200, 1000, 0);
+    if (!rid || !dbm || !dc) {
+        flash(true, "Remote TX power must be 2-22 dBm and double-click 200-1000 ms.");
+        return back_home(req);
+    }
+    relay_cfg_t c;
+    cfg_get(&c);
+    rm_settings_t *w = &c.rset[rid - 1];
+    w->ver = w->ver >= 255 ? 1 : w->ver + 1;      /* new version: remote picks it up on its next press */
+    w->tx_dbm = (int8_t)dbm;
+    w->dclick_ms = (uint16_t)dc;
+    bool ok = cfg_set(&c);
+    flash(!ok, ok ? "Remote %d settings saved (v%u): sent with its next press." : "Could not save.", rid, w->ver);
+    return back_home(req);
+}
+
 static esp_err_t gate_post(httpd_req_t *req)
 {
     char body[BODY_MAX], ip[40], key[40];
@@ -329,6 +371,11 @@ static esp_err_t gate_post(httpd_req_t *req)
         return back_home(req);
     }
     if (!wu_form_get(body, "key", key, sizeof key)) key[0] = '\0';
+    if (!key[0] && strcmp(ip, c.gate_ip[g]) != 0) {
+        /* never send the stored key to a new address the user didn't pair it with */
+        flash(true, "Changing the IP needs the gate's link key entered again.");
+        return back_home(req);
+    }
     if (key[0] && !wu_valid_link_key(key)) {
         flash(true, "Link key must be the 32 hex characters from the gate's status page.");
         return back_home(req);
@@ -446,6 +493,7 @@ void web_start(void)
     const httpd_uri_t uris[] = {
         { .uri = "/",         .method = HTTP_GET,  .handler = root_get },
         { .uri = "/remote",   .method = HTTP_POST, .handler = remote_post },
+        { .uri = "/rset",     .method = HTTP_POST, .handler = rset_post },
         { .uri = "/gate",     .method = HTTP_POST, .handler = gate_post },
         { .uri = "/gatetest", .method = HTTP_POST, .handler = gatetest_post },
         { .uri = "/wifi",     .method = HTTP_POST, .handler = wifi_post },

@@ -58,6 +58,15 @@ static void load(void)
             memset(&s_rec[i], 0, sizeof s_rec[i]);
         }
     }
+    for (int i = 0; i < 2; i++) {
+        snprintf(k, sizeof k, "rset%d", i);
+        size_t len = sizeof s_cfg.rset[i];
+        rm_settings_t def = RM_SETTINGS_DEFAULT;
+        if (nvs_get_blob(s_nvs, k, &s_cfg.rset[i], &len) != ESP_OK || len != sizeof s_cfg.rset[i] ||
+            (s_cfg.rset[i].ver != 0 && !rm_settings_valid(&s_cfg.rset[i]))) {
+            s_cfg.rset[i] = def;
+        }
+    }
     int8_t dbm = LORA_POWER_DBM;
     nvs_get_i8(s_nvs, "txdbm", &dbm);
     s_cfg.tx_dbm = dbm;
@@ -84,6 +93,7 @@ static bool valid(const relay_cfg_t *c)
     }
     for (int i = 0; i < 2; i++) {
         if (!wu_valid_ip(c->gate_ip[i]) || !wu_valid_link_key(c->gate_key[i])) return false;
+        if (c->rset[i].ver != 0 && !rm_settings_valid(&c->rset[i])) return false;
     }
     return true;
 }
@@ -104,6 +114,8 @@ bool cfg_set(const relay_cfg_t *in)
         nvs_set_blob(s_nvs, k, in->rkey[i], LR_KEY_LEN);
         snprintf(k, sizeof k, "ren%d", i);
         nvs_set_u8(s_nvs, k, in->renabled[i] ? 1 : 0);
+        snprintf(k, sizeof k, "rset%d", i);
+        nvs_set_blob(s_nvs, k, &in->rset[i], sizeof in->rset[i]);
     }
     nvs_set_i8(s_nvs, "txdbm", in->tx_dbm);
     esp_err_t e = nvs_commit(s_nvs);
@@ -128,7 +140,7 @@ static bool rid_ok(int rid)
     return rid >= 1 && rid <= 2;
 }
 
-void rec_hello(int rid, uint16_t batt_mv, float rssi, float snr)
+void rec_hello(int rid, uint16_t batt_mv, uint8_t sver, float rssi, float snr)
 {
     if (!rid_ok(rid)) return;
     xSemaphoreTake(s_mx, portMAX_DELAY);
@@ -138,6 +150,7 @@ void rec_hello(int rid, uint16_t batt_mv, float rssi, float snr)
     r->last_time = now >= SYNCED_EPOCH ? (int64_t)now : 0;
     r->last_uptime_s = esp_timer_get_time() / 1000000;
     r->batt_mv = batt_mv;
+    r->sver = sver;
     r->rssi = (int16_t)rssi;
     r->snr = (int8_t)snr;
     r->result = 0;

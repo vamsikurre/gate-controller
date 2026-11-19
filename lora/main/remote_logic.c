@@ -43,3 +43,8 @@ int rm_count_presses(const bool *pressed, size_t n, size_t debounce)
     }
     return count;
 }
+
+bool rm_settings_valid(const rm_settings_t *s)
+{
+    return s->ver >= 1 && s->tx_dbm >= 2 && s->tx_dbm <= 22 && s->dclick_ms >= 200 && s->dclick_ms <= 1000;
+}

@@ -26,6 +26,8 @@
 #include "radio.h"
 #include "remote_logic.h"
 #include "secrets.h"
+#include "nvs.h"
+#include "nvs_flash.h"
 
 static const char *TAG = "remote";
 
@@ -33,6 +35,42 @@ static const char *TAG = "remote";
 #define KEY (REMOTE_KEYS[RID - 1])
 #define SAMPLE_MS 5
 #define STUCK_WAKE_S 60
+
+/* Settings the relay delivered in an earlier reply (TX power, double-click window). */
+static rm_settings_t s_set = RM_SETTINGS_DEFAULT;
+
+static void settings_load(void)
+{
+    esp_err_t e = nvs_flash_init();
+    if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        nvs_flash_erase();
+        nvs_flash_init();
+    }
+    nvs_handle_t h;
+    if (nvs_open("remote", NVS_READONLY, &h) != ESP_OK) return;
+    rm_settings_t got;
+    size_t len = sizeof got;
+    if (nvs_get_blob(h, "set", &got, &len) == ESP_OK && len == sizeof got && rm_settings_valid(&got)) s_set = got;
+    nvs_close(h);
+}
+
+/* A verified reply may carry newer settings: keep them for the next press. */
+static void settings_take(const lr_msg_t *r)
+{
+    if (r->sver == 0 || r->sver == s_set.ver) return;
+    rm_settings_t got = { r->sver, r->s_tx_dbm, r->s_dclick_ms };
+    if (!rm_settings_valid(&got)) {
+        ESP_LOGW(TAG, "ignored out-of-range settings v%u", r->sver);
+        return;
+    }
+    nvs_handle_t h;
+    if (nvs_open("remote", NVS_READWRITE, &h) != ESP_OK) return;
+    if (nvs_set_blob(h, "set", &got, sizeof got) == ESP_OK && nvs_commit(h) == ESP_OK) {
+        ESP_LOGI(TAG, "settings v%u saved: %d dBm, double-click %u ms", got.ver, got.tx_dbm, got.dclick_ms);
+        s_set = got;
+    }
+    nvs_close(h);
+}
 
 static uint32_t now_ms(void)
 {
@@ -153,7 +191,7 @@ static bool wait_msg(uint8_t type, const uint8_t *match, int stage, uint32_t ms,
  * command is never re-issued under a new nonce (it could run twice). */
 static bool exchange(lr_gate_t gate, lr_cmd_t cmd, uint16_t batt_mv, lr_msg_t *reply)
 {
-    lr_msg_t h = { .type = LR_HELLO, .rid = RID, .batt_mv = batt_mv };
+    lr_msg_t h = { .type = LR_HELLO, .rid = RID, .batt_mv = batt_mv, .sver = s_set.ver };
     esp_fill_random(h.chal, LR_NONCE_LEN);
     uint8_t hello[LR_MAX_PKT];
     size_t hello_len = lr_encode(&h, KEY, hello);
@@ -182,6 +220,7 @@ static int run(lr_gate_t gate, lr_cmd_t cmd, uint16_t batt_mv)
     for (;;) {
         lr_msg_t r;
         if (!exchange(gate, cmd, batt_mv, &r)) return RM_NO_REPLY;
+        settings_take(&r);
         if (r.stage == LR_STAGE_FINAL || r.result != LR_RES_MOVING) return r.result;
 
         led_play(rm_led_for(LR_RES_MOVING));
@@ -189,7 +228,10 @@ static int run(lr_gate_t gate, lr_cmd_t cmd, uint16_t batt_mv)
          * sleep with DIO1 wake would cut that, add it if battery life falls short. */
         lr_msg_t f;
         int press = -1;
-        if (wait_msg(LR_REPLY, r.nonce, LR_STAGE_FINAL, FINAL_WAIT_MS, &f, true, &press)) return f.result;
+        if (wait_msg(LR_REPLY, r.nonce, LR_STAGE_FINAL, FINAL_WAIT_MS, &f, true, &press)) {
+            settings_take(&f);
+            return f.result;
+        }
         if (press < 0) return RM_NO_REPLY;
         /* a new press while the gate moves: the relay turns the opposite button into STOP */
         cmd = press == PIN_BTN_OPEN ? LR_CMD_OPEN : LR_CMD_CLOSE;
@@ -199,6 +241,7 @@ static int run(lr_gate_t gate, lr_cmd_t cmd, uint16_t batt_mv)
 
 void remote_main(void)
 {
+    settings_load();
     radio_pins_release();
     buttons_init();
     uint64_t woke = esp_sleep_get_ext1_wakeup_status();
@@ -208,12 +251,13 @@ void remote_main(void)
     /* count OPEN presses first thing after wake: the double-click is happening now */
     int presses = 1;
     if (by_button && open_btn) {
-        bool s[DOUBLE_CLICK_MS / SAMPLE_MS];
-        for (size_t i = 0; i < sizeof s; i++) {
+        bool s[1000 / SAMPLE_MS];                       /* longest allowed window */
+        size_t n = s_set.dclick_ms / SAMPLE_MS;
+        for (size_t i = 0; i < n; i++) {
             s[i] = pressed(PIN_BTN_OPEN);
             vTaskDelay(pdMS_TO_TICKS(SAMPLE_MS));
         }
-        presses = rm_count_presses(s, sizeof s, 3);
+        presses = rm_count_presses(s, n, 3);
     }
     led_init();
 
@@ -247,7 +291,11 @@ void remote_main(void)
     lr_gate_t gate = read_gate();
     ESP_LOGI(TAG, "gate %s cmd %d", gate == LR_GATE_FRONT ? "front" : "back", cmd);
 
-    int outcome = radio_init() ? run(gate, cmd, mv > 65535 ? 65535 : (uint16_t)mv) : RM_NO_REPLY;
+    int outcome = RM_NO_REPLY;
+    if (radio_init()) {
+        radio_set_power(s_set.tx_dbm);
+        outcome = run(gate, cmd, mv > 65535 ? 65535 : (uint16_t)mv);
+    }
     led_play(rm_led_for(outcome));
     if (batt == RM_BATT_LOW_STATE) led_play(rm_led_for(RM_BATT_LOW));
     go_to_sleep();

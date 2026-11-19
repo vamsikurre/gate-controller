@@ -204,6 +204,17 @@ static void send_reply(const reply_t *r)
     lr_msg_t m = { .type = LR_REPLY, .rid = r->rid, .stage = r->stage, .result = r->result };
     memcpy(m.nonce, r->nonce, LR_NONCE_LEN);
     if (r->stage == LR_STAGE_FINAL || r->result != LR_RES_MOVING) rec_result(r->rid, r->result);
+    /* remote reported an older settings version in its HELLO: send the wanted ones */
+    relay_cfg_t cfg;
+    remote_rec_t rec;
+    cfg_get(&cfg);
+    rec_get(r->rid, &rec);
+    const rm_settings_t *want = &cfg.rset[r->rid - 1];
+    if (want->ver != 0 && want->ver != rec.sver) {
+        m.sver = want->ver;
+        m.s_tx_dbm = want->tx_dbm;
+        m.s_dclick_ms = want->dclick_ms;
+    }
     uint8_t key[LR_KEY_LEN];
     if (!key_for(r->rid, key)) return;          /* disabled meanwhile */
     uint8_t pkt[LR_MAX_PKT];
@@ -229,7 +240,7 @@ static void handle_packet(const uint8_t *buf, int len)
     rl_nonce_slot_t *slot = &s_nonce[rid - 1];
 
     if (m.type == LR_HELLO) {
-        rec_hello(rid, m.batt_mv, radio_rssi(), radio_snr());
+        rec_hello(rid, m.batt_mv, m.sver, radio_rssi(), radio_snr());
         lr_msg_t r = { .type = LR_NONCE, .rid = (uint8_t)rid };
         memcpy(r.chal, m.chal, LR_NONCE_LEN);        /* binds this nonce to the remote's HELLO */
         esp_fill_random(r.nonce, LR_NONCE_LEN);

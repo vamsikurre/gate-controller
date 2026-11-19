@@ -39,3 +39,14 @@ rm_batt_t rm_batt_classify(uint32_t mv);
  * wake press already held, which counts as press 1. A level change counts only
  * once it holds for >= debounce samples. */
 int rm_count_presses(const bool *pressed, size_t n, size_t debounce);
+
+/* Per-remote settings delivered by the relay (in its replies) and stored on the remote. */
+typedef struct {
+    uint8_t  ver;          /* 1..255; 0 = never set */
+    int8_t   tx_dbm;       /* 2..22 */
+    uint16_t dclick_ms;    /* 200..1000: OPEN double-click window */
+} rm_settings_t;
+
+#define RM_SETTINGS_DEFAULT { 0, 20, 400 }    /* LORA_POWER_DBM, DOUBLE_CLICK_MS */
+
+bool rm_settings_valid(const rm_settings_t *s);   /* ver 1..255, tx 2..22, dclick 200..1000 */

@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "proto.h"
+#include "remote_logic.h"
 
 typedef struct {
     char    wifi_ssid[33], wifi_pass[64];
@@ -17,6 +18,7 @@ typedef struct {
     uint8_t rkey[2][LR_KEY_LEN];
     bool    renabled[2];
     int8_t  tx_dbm;
+    rm_settings_t rset[2];   /* wanted per-remote settings; ver 0 = never set */
 } relay_cfg_t;
 
 typedef struct {
@@ -27,6 +29,7 @@ typedef struct {
     int16_t  rssi;            /* dBm */
     int8_t   snr;             /* dB */
     uint8_t  gate, cmd, result;   /* result 0 = none yet */
+    uint8_t  sver;            /* settings version the remote reported */
 } remote_rec_t;
 
 void cfg_init(void);                   /* nvs_flash_init() first */
@@ -34,7 +37,7 @@ void cfg_get(relay_cfg_t *out);        /* consistent snapshot */
 bool cfg_set(const relay_cfg_t *in);   /* validates every field; false = nothing saved */
 void cfg_reset(void);                  /* erase settings (not records); caller reboots */
 
-void rec_hello(int rid, uint16_t batt_mv, float rssi, float snr);
+void rec_hello(int rid, uint16_t batt_mv, uint8_t sver, float rssi, float snr);
 void rec_cmd(int rid, uint8_t gate, uint8_t cmd);
 void rec_result(int rid, uint8_t result);   /* also persists the record */
 void rec_get(int rid, remote_rec_t *out);

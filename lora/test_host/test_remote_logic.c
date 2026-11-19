@@ -83,6 +83,19 @@ static void test_presses_bounce_ignored(void)
     assert(rm_count_presses(s, n, 3) == 1);
 }
 
+static void test_settings_valid(void)
+{
+    rm_settings_t a = { 1, 20, 400 }, b = { 255, 2, 200 }, c = { 255, 22, 1000 };
+    assert(rm_settings_valid(&a) && rm_settings_valid(&b) && rm_settings_valid(&c));
+}
+
+static void test_settings_out_of_range_ignored(void)
+{
+    const rm_settings_t bad[] = { { 0, 20, 400 }, { 1, 1, 400 }, { 1, 23, 400 }, { 1, -3, 400 },
+                                  { 1, 20, 199 }, { 1, 20, 1001 } };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) assert(!rm_settings_valid(&bad[i]));
+}
+
 int main(void)
 {
     test_led_table();
@@ -91,6 +104,8 @@ int main(void)
     test_presses_single();
     test_presses_double();
     test_presses_bounce_ignored();
+    test_settings_valid();
+    test_settings_out_of_range_ignored();
     puts("test_remote_logic OK");
     return 0;
 }

@@ -103,7 +103,11 @@ the router like the gates). Any user name, password = `RELAY_PAGE_PASS` from
   - **New key**: makes a random key, shows it **once** in `secrets.h` format;
     the remote stops working until reflashed with it. Use this for a lost remote.
   - **Set key**: paste a key (32 hex), e.g. to match a remote you reflashed.
-- **Gates**: IP and link key per gate, **Test** calls the gate's `/status`.
+- **Gates**: IP and link key per gate, **Test** calls the gate's `/status`. Changing
+  an IP needs the link key typed again (the old key is never sent to a new address).
+- **Remote settings** (per remote): TX power and double-click window. Saved on the
+  page as a new version, sent in the reply to that remote's next press, then shown
+  as *applied*. Out-of-range values are ignored by the remote.
 - **Wi-Fi / TX power**: saved now, applied after **Reboot**.
 - **Reset to defaults**: Wi-Fi, gates and TX power back to `secrets.h`. Remote
   keys and enabled/disabled are kept, so a revoked remote stays revoked.
