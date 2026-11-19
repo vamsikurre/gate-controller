@@ -115,6 +115,24 @@ def stadium(cx, cy, z0, z1):
     return cs.extrude(z1 - z0).translate([0, 0, z0])
 
 
+def wall_patch(mesh, z_from, z_to, z_profile, clip):
+    """Solid outline of `mesh` at z_profile, clipped to (x0, y0, x1, y1), extruded over z."""
+    from shapely.geometry import box as sbox
+    sec = mesh.section(plane_origin=[0, 0, z_profile], plane_normal=[0, 0, 1])
+    # the corner wall has no holes in the clip box; this mesh repeats some outlines, so union
+    solid = unary_union([Polygon(l[:, :2]).buffer(0) for l in sec.discrete if len(l) > 3])
+    part = solid.intersection(sbox(*clip))
+    polys = getattr(part, "geoms", [part])
+    out = mf.Manifold()
+    for g in polys:
+        if g.area < 1e-6:
+            continue
+        cs = mf.CrossSection([list(g.exterior.coords)[:-1]] + [list(h.coords)[:-1] for h in g.interiors],
+                             mf.FillRule.EvenOdd)   # shapely rings may be clockwise
+        out += cs.extrude(z_to - z_from).translate([0, 0, z_from])
+    return out
+
+
 def build():
     bot, lid = trimesh.load(BOTTOM), trimesh.load(LID)
 
@@ -134,10 +152,11 @@ def build():
     y_in = float(np.float32(wv[np.abs(wv[:, 1] - (WALL_Y - 1.0)) < 0.05][:, 1].min()))
     y_out = float(np.float32(wv[:, 1].max()))
     tub += cube(x0, y_in, z0, x1, y_out, z1)
-    # lanyard slot through the side wall at the USB-end corner (x -11..-8.6, z -6..-2.4,
-    # wall y 23..25.5; the wall is solid from there to the USB opening at y 29.3): closed,
-    # the remote stands on this end in the car holder. Fill = the corner's own outer skin.
-    tub += to_mf(bot).hull() ^ cube(-11.5, 22.0, -6.1, -8.4, 25.8, -2.3)
+    # lanyard slot in the side wall at the USB-end corner (x -11..-8.6, z -6..-2.4 plus
+    # chamfers): closed, the remote stands on this end in the car holder. The corner is a
+    # vertical extrusion there, so take the wall's own outline just above the slot and
+    # extrude it down through the slot: same faces, no new edges.
+    tub += wall_patch(bot, z_from=-6.9, z_to=-1.5, z_profile=-1.3, clip=(-11.5, 22.0, -8.4, 25.8))
     # SMA bulkhead (1/4"-36, 6.35 mm thread): the source's 6.5 mm hole prints too tight
     tub -= mf.Manifold.cylinder(8.0, SMA_HOLE / 2, SMA_HOLE / 2, 64).rotate([0, 90, 0]).translate([29.0, SMA_Y, SMA_Z])
     tub = tub.trim_by_plane([0, 0, 1], FLOOR_BOTTOM)   # one flat underside, no micro-steps

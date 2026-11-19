@@ -42,17 +42,35 @@ def rbox(w, d, h, r):
     return cs.extrude(h)
 
 
+def rounded_box(x0, y0, z0, x1, y1, z1, r):
+    """Box with every edge and corner rounded to r (hull of 8 spheres), like the remote."""
+    pts = [mf.Manifold.sphere(r, 48).translate([x, y, z])
+           for x in (x0 + r, x1 - r) for y in (y0 + r, y1 - r) for z in (z0 + r, z1 - r)]
+    return mf.Manifold.batch_hull(pts)
+
+
+def rounded_plate(w, t, h, corner_r):
+    """Back plate w (x) by t (y) by h (z): front-view corners rounded to corner_r and all
+    edges rounded to t/2 (hull of 4 tori), back face flat for the VHB tape."""
+    er = t / 2
+    ring = mf.Manifold.revolve(mf.CrossSection.circle(er, 32).translate([corner_r - er, 0]), 64)
+    ring = ring.rotate([90, 0, 0])               # axis along y
+    rings = [ring.translate([x, er, z]) for x in (corner_r, w - corner_r) for z in (corner_r, h - corner_r)]
+    return mf.Manifold.batch_hull(rings)
+
+
 def cube(x0, y0, z0, x1, y1, z1):
     return mf.Manifold.cube([x1 - x0, y1 - y0, z1 - z0]).translate([x0, y0, z0])
 
 
 def build():
     # y = 0 is the back (taped) face, y grows toward the user; z up.
-    body = rbox(OUT_W, OUT_T, POCKET_H + FLOOR, R)
-    # taller back plate, top corners rounded as seen from the front (x-z plane)
-    plate = mf.CrossSection.square([OUT_W - 2 * R, BACK_H - 2 * R]).translate([R, R]).offset(R, mf.JoinType.Round, 2.0, 32)
-    back = plate.extrude(BACK).rotate([90, 0, 0]).translate([0, BACK, 0])
-    shell = body + back
+    # all outer edges rounded (bottom included), like the remote
+    body = rounded_box(0, 0, 0, OUT_W, OUT_T, POCKET_H + FLOOR, R)
+    back = rounded_plate(OUT_W, BACK, BACK_H, R)      # taller plate for more tape area
+    # one smooth shape where plate and cradle overlap (no groove where their roundings meet)
+    lower = back.trim_by_plane([0, 0, -1], -(POCKET_H + FLOOR - R))
+    shell = mf.Manifold.batch_hull([body, lower]) + back
     # pocket
     shell -= cube(WALL, BACK, FLOOR, WALL + IN_W, BACK + IN_T, BACK_H + 1)
     # front wall lowered to FRONT_H (above it the remote's face is open)
