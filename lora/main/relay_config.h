@@ -30,6 +30,7 @@ typedef struct {
     int8_t   snr;             /* dB */
     uint8_t  gate, cmd, result;   /* result 0 = none yet */
     uint8_t  sver;            /* settings version the remote reported */
+    uint8_t  fw[4];           /* firmware commit prefix the remote reported */
 } remote_rec_t;
 
 void cfg_init(void);                   /* nvs_flash_init() first */
@@ -37,7 +38,7 @@ void cfg_get(relay_cfg_t *out);        /* consistent snapshot */
 bool cfg_set(const relay_cfg_t *in);   /* validates every field; false = nothing saved */
 void cfg_reset(void);                  /* erase settings (not records); caller reboots */
 
-void rec_hello(int rid, uint16_t batt_mv, uint8_t sver, float rssi, float snr);
+void rec_hello(int rid, uint16_t batt_mv, uint8_t sver, const uint8_t fw[4], float rssi, float snr);
 void rec_cmd(int rid, uint8_t gate, uint8_t cmd);
 void rec_result(int rid, uint8_t result);   /* also persists the record */
 void rec_get(int rid, remote_rec_t *out);

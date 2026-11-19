@@ -27,6 +27,8 @@
 #include "remote_logic.h"
 #include "secrets.h"
 #include "nvs.h"
+#include "esp_app_desc.h"
+#include "web_util.h"
 #include "nvs_flash.h"
 
 static const char *TAG = "remote";
@@ -192,6 +194,7 @@ static bool wait_msg(uint8_t type, const uint8_t *match, int stage, uint32_t ms,
 static bool exchange(lr_gate_t gate, lr_cmd_t cmd, uint16_t batt_mv, lr_msg_t *reply)
 {
     lr_msg_t h = { .type = LR_HELLO, .rid = RID, .batt_mv = batt_mv, .sver = s_set.ver };
+    wu_fw_from_version(esp_app_get_description()->version, h.fw);   /* stays 0 if not a git build */
     esp_fill_random(h.chal, LR_NONCE_LEN);
     uint8_t hello[LR_MAX_PKT];
     size_t hello_len = lr_encode(&h, KEY, hello);

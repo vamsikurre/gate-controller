@@ -2,7 +2,8 @@
  * proto.h — LoRa remote <-> relay packets. Pure C, host-testable.
  *
  * Wire layout (MAC = first LR_MAC_LEN bytes of HMAC-SHA256(key, all preceding bytes)):
- *   HELLO [type][rid][chal8][batt_mv u16][sver][mac8] 21 B  remote -> relay: "give me a nonce"
+ *   HELLO [type][rid][chal8][batt_mv u16][sver][fw4][mac8] 25 B  remote -> relay: "give me a nonce"
+ *         fw = first 8 hex digits of the remote's firmware commit (0 if unknown)
  *   NONCE [type][rid][chal8][nonce8][mac8]         26 B  relay  -> remote, echoes the challenge
  *   CMD   [type][rid][gate][cmd][nonce8][mac8]     20 B  remote -> relay, valid once, 10 s
  *   REPLY [type][rid][stage][result][nonce8][sver][tx_dbm][dclick_ms u16][mac8]
@@ -44,6 +45,7 @@ typedef struct {
     uint8_t chal[LR_NONCE_LEN];      /* HELLO and NONCE only */
     uint16_t batt_mv;                /* HELLO */
     uint8_t sver;                    /* HELLO: current; REPLY: offered (0 = none) */
+    uint8_t fw[4];                   /* HELLO: firmware commit hash prefix */
     int8_t s_tx_dbm;                 /* REPLY settings block */
     uint16_t s_dclick_ms;
 } lr_msg_t;

@@ -27,5 +27,11 @@ bool wu_valid_power(int dbm);            /* 2..22 */
 /* Escape & < > " ' . Always terminated; returns the full escaped length. */
 size_t wu_html_escape(const char *in, char *out, size_t cap);
 
+/* Firmware commit hash prefix from an ESP-IDF version string (`git describe`):
+ * "64da11a-dirty" or "v1.2-14-g0ed21a7f" -> first up to 8 hex digits as 4 bytes.
+ * false if no run of >= 7 hex digits is found. */
+bool wu_fw_from_version(const char *ver, uint8_t out[4]);
+void wu_fw_hex(const uint8_t fw[4], char out[9]);   /* "64da11a0", or "unknown" if all zero */
+
 /* "just now" (< 60 s, or then in the future), "N min ago", "N h ago", "N day(s) ago". */
 void wu_ago(int64_t then_s, int64_t now_s, char *out, size_t cap);

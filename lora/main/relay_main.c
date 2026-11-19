@@ -240,7 +240,7 @@ static void handle_packet(const uint8_t *buf, int len)
     rl_nonce_slot_t *slot = &s_nonce[rid - 1];
 
     if (m.type == LR_HELLO) {
-        rec_hello(rid, m.batt_mv, m.sver, radio_rssi(), radio_snr());
+        rec_hello(rid, m.batt_mv, m.sver, m.fw, radio_rssi(), radio_snr());
         lr_msg_t r = { .type = LR_NONCE, .rid = (uint8_t)rid };
         memcpy(r.chal, m.chal, LR_NONCE_LEN);        /* binds this nonce to the remote's HELLO */
         esp_fill_random(r.nonce, LR_NONCE_LEN);

@@ -205,3 +205,24 @@ void wu_ago(int64_t then_s, int64_t now_s, char *out, size_t cap)
     else if (d < 86400) snprintf(out, cap, "%d h ago", (int)(d / 3600));
     else snprintf(out, cap, "%d day%s ago", (int)(d / 86400), d / 86400 == 1 ? "" : "s");
 }
+
+bool wu_fw_from_version(const char *ver, uint8_t out[4])
+{
+    const char *g = strstr(ver, "-g");
+    const char *p = g ? g + 2 : ver;
+    size_t n = 0;
+    while (n < 8 && hexval(p[n]) >= 0) n++;
+    if (n < 7) return false;
+    memset(out, 0, 4);
+    for (size_t i = 0; i < n; i++) out[i / 2] |= (uint8_t)(hexval(p[i]) << (i % 2 ? 0 : 4));
+    return true;
+}
+
+void wu_fw_hex(const uint8_t fw[4], char out[9])
+{
+    if (!(fw[0] | fw[1] | fw[2] | fw[3])) {
+        strcpy(out, "unknown");
+        return;
+    }
+    for (int i = 0; i < 4; i++) sprintf(out + 2 * i, "%02x", fw[i]);
+}

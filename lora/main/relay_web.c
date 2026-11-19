@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "esp_app_desc.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_random.h"
@@ -196,6 +197,13 @@ static void remote_card(httpd_req_t *req, int rid, const relay_cfg_t *c, time_t 
             CMD_NAME[r.cmd < 3 ? r.cmd : 0], RES_NAME[r.result < 8 ? r.result : 0]);
         out(req, "Battery: %u.%02u V %s &middot; Signal: %d dBm / %d dB SNR<br>",
             r.batt_mv / 1000, (r.batt_mv % 1000) / 10, bl, r.rssi, r.snr);
+        uint8_t mine[4] = { 0 };
+        char fwhex[9];
+        wu_fw_hex(r.fw, fwhex);
+        bool known = wu_fw_from_version(esp_app_get_description()->version, mine) && (r.fw[0] | r.fw[1] | r.fw[2] | r.fw[3]);
+        out(req, "Firmware: <code>%s</code> %s<br>", fwhex,
+            !known ? "" : memcmp(mine, r.fw, 4) == 0 ? "<span class=ok>same as relay</span>"
+                                                     : "<span class=low>differs from relay</span>");
     } else {
         out(req, "<span class=muted>Not heard from since this relay was set up.</span><br>");
     }
@@ -240,7 +248,9 @@ static esp_err_t root_get(httpd_req_t *req)
         localtime_r(&now, &tm);
         strftime(clock, sizeof clock, "%d %b %Y %H:%M", &tm);
     }
-    out(req, "<h1>LoRa Relay</h1><p class=muted>%s &middot; %s</p>", clock,
+    char ver[64];
+    out(req, "<h1>LoRa Relay</h1><p class=muted>firmware <code>%s</code> &middot; %s &middot; %s</p>",
+        esc(esp_app_get_description()->version, ver, sizeof ver), clock,
         relay_wifi_connected() ? "house Wi-Fi connected"
         : relay_ap_active() ? "no house Wi-Fi: running hotspot LoRa-Relay" : "connecting to Wi-Fi...");
     if (s_flash[0]) {

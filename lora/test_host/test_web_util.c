@@ -99,6 +99,24 @@ static void test_ago_edges(void)
     wu_ago(0, 86400, b, sizeof b);    assert(strcmp(b, "1 day ago") == 0);
 }
 
+static void test_fw_hash_from_version(void)
+{
+    uint8_t h[4];
+    char hex[9];
+    assert(wu_fw_from_version("64da11a-dirty", h));                   /* git describe, no tags */
+    assert(h[0] == 0x64 && h[1] == 0xda && h[2] == 0x11 && h[3] == 0xa0);  /* 7 hex: last nibble 0 */
+    wu_fw_hex(h, hex);
+    assert(strcmp(hex, "64da11a0") == 0);
+    assert(wu_fw_from_version("v1.2-14-g0ed21a7f", h) && h[0] == 0x0e && h[3] == 0x7f);  /* tagged */
+    assert(wu_fw_from_version("e006c98", h) && h[0] == 0xe0);
+    assert(!wu_fw_from_version("1", h));                              /* too short */
+    assert(!wu_fw_from_version("", h));
+    assert(!wu_fw_from_version("v1.0", h));
+    const uint8_t z[4] = { 0 };
+    wu_fw_hex(z, hex);
+    assert(strcmp(hex, "unknown") == 0);
+}
+
 int main(void)
 {
     test_auth_ok();
@@ -109,6 +127,7 @@ int main(void)
     test_key_formats();
     test_html_escape();
     test_ago_edges();
+    test_fw_hash_from_version();
     puts("test_web_util OK");
     return 0;
 }

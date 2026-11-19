@@ -110,6 +110,10 @@ the router like the gates). Any user name, password = `RELAY_PAGE_PASS` from
   - **New key**: makes a random key, shows it **once** in `secrets.h` format;
     the remote stops working until reflashed with it. Use this for a lost remote.
   - **Set key**: paste a key (32 hex), e.g. to match a remote you reflashed.
+- **Firmware**: the header shows the relay's build (`git describe`, e.g. `64da11a`, with
+  `-dirty` if built from uncommitted changes); each remote card shows the commit the
+  remote reported on its last press and whether it matches the relay. Remotes and
+  relay must run matching firmware when the radio messages change.
 - **Gates**: IP and link key per gate, **Test** calls the gate's `/status`. Changing
   an IP needs the link key typed again (the old key is never sent to a new address).
 - **Remote settings** (per remote): TX power and double-click window. Saved on the

@@ -5,7 +5,7 @@
 static size_t body_len(uint8_t type)
 {
     switch (type) {
-    case LR_HELLO: return 2 + LR_NONCE_LEN + 3;          /* chal, batt_mv, sver */
+    case LR_HELLO: return 2 + LR_NONCE_LEN + 3 + 4;      /* chal, batt_mv, sver, fw */
     case LR_NONCE: return 2 + 2 * LR_NONCE_LEN;          /* chal, nonce */
     case LR_CMD:   return 4 + LR_NONCE_LEN;
     case LR_REPLY: return 4 + LR_NONCE_LEN + 4;          /* nonce, settings block */
@@ -25,7 +25,13 @@ size_t lr_encode(const lr_msg_t *m, const uint8_t key[LR_KEY_LEN], uint8_t out[L
     if (m->type == LR_REPLY) { out[n++] = m->stage; out[n++] = m->result; }
     if (m->type == LR_HELLO || m->type == LR_NONCE) { memcpy(out + n, m->chal, LR_NONCE_LEN); n += LR_NONCE_LEN; }
     if (m->type != LR_HELLO) { memcpy(out + n, m->nonce, LR_NONCE_LEN); n += LR_NONCE_LEN; }
-    if (m->type == LR_HELLO) { put16(out + n, m->batt_mv); n += 2; out[n++] = m->sver; }
+    if (m->type == LR_HELLO) {
+        put16(out + n, m->batt_mv);
+        n += 2;
+        out[n++] = m->sver;
+        memcpy(out + n, m->fw, 4);
+        n += 4;
+    }
     if (m->type == LR_REPLY) {
         out[n++] = m->sver;
         out[n++] = (uint8_t)m->s_tx_dbm;
@@ -65,7 +71,7 @@ lr_err_t lr_decode(const uint8_t *buf, size_t len, const uint8_t key[LR_KEY_LEN]
     }
     if (m.type == LR_HELLO || m.type == LR_NONCE) { memcpy(m.chal, buf + n, LR_NONCE_LEN); n += LR_NONCE_LEN; }
     if (m.type != LR_HELLO) { memcpy(m.nonce, buf + n, LR_NONCE_LEN); n += LR_NONCE_LEN; }
-    if (m.type == LR_HELLO) { m.batt_mv = get16(buf + n); m.sver = buf[n + 2]; }
+    if (m.type == LR_HELLO) { m.batt_mv = get16(buf + n); m.sver = buf[n + 2]; memcpy(m.fw, buf + n + 3, 4); }
     if (m.type == LR_REPLY) {
         m.sver = buf[n];
         m.s_tx_dbm = (int8_t)buf[n + 1];

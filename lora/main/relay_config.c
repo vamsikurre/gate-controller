@@ -149,7 +149,7 @@ static bool rid_ok(int rid)
     return rid >= 1 && rid <= 2;
 }
 
-void rec_hello(int rid, uint16_t batt_mv, uint8_t sver, float rssi, float snr)
+void rec_hello(int rid, uint16_t batt_mv, uint8_t sver, const uint8_t fw[4], float rssi, float snr)
 {
     if (!rid_ok(rid)) return;
     xSemaphoreTake(s_mx, portMAX_DELAY);
@@ -160,6 +160,7 @@ void rec_hello(int rid, uint16_t batt_mv, uint8_t sver, float rssi, float snr)
     r->last_uptime_s = esp_timer_get_time() / 1000000;
     r->batt_mv = batt_mv;
     r->sver = sver;
+    memcpy(r->fw, fw, sizeof r->fw);
     r->rssi = (int16_t)rssi;
     r->snr = (int8_t)snr;
     r->result = 0;
