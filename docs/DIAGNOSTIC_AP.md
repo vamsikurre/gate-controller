@@ -158,6 +158,23 @@ tap works the gate, no page in between.
 - Anyone holding a link can work that gate from your LAN. There is no rotate
   button: if a link leaks, erasing `diag/link_key` makes a new key on next boot.
 
+### Machine-readable status
+
+`http://<ip>/status?k=<key>` (same key as `/go`, read-only) returns one plain-text
+line, used by the LoRa relay to follow a move to its end:
+
+```
+pos=<open|closed|partial|unknown> move=<opening|closing|none> result=<none|reached|stopped|timeout|obstructed> busy=<0|1>
+```
+
+- `move` also covers moves started by the original remote or the hand switch
+  (detected once the gate has been off its limit switch for 300 ms).
+- `result` is how the last move ended; it stays until the next move starts, so a
+  short obstruction is not missed. `none` while a move is in progress.
+- `busy=1` while the relay state machine is pulsing, cooling down or running a
+  partial open (including its close-first phase): wait for `busy=0 move=none`.
+- A wrong or missing key gets a 403.
+
 ---
 
 ## Fixing the Wi-Fi

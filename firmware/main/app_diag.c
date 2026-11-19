@@ -60,6 +60,7 @@
 #include "app_diag.h"
 #include "app_gate.h"
 #include "app_priv.h"
+#include "gate_logic.h"
 
 static const char *TAG = "app_diag";
 
@@ -792,6 +793,31 @@ static esp_err_t go_get(httpd_req_t *req)
     return run_cmd_and_redirect(req, c);
 }
 
+/* Machine-readable gate state for the LoRa relay. Same key and prefetch guard
+ * as /go; read-only. Body format: gate_format_status() in gate_logic.h. */
+static esp_err_t status_get(httpd_req_t *req)
+{
+    if (httpd_req_get_hdr_value_len(req, "Sec-Purpose") > 0 ||
+        httpd_req_get_hdr_value_len(req, "Purpose") > 0) {
+        httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "no prefetch");
+        return ESP_FAIL;
+    }
+    char q[96] = {0}, k[sizeof(s_link_key)] = {0};
+    httpd_req_get_url_query_str(req, q, sizeof(q));
+    httpd_query_key_value(q, "k", k, sizeof(k));
+    if (!s_link_key[0] || strcmp(k, s_link_key) != 0) {
+        ESP_LOGW(TAG, "Rejected /status: bad or missing key");
+        httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "bad key");
+        return ESP_FAIL;
+    }
+    char body[80];
+    gate_format_status(body, sizeof(body), gate_get_position(), gate_get_movement(),
+                       gate_get_move_result(), gate_get_state() != GATE_STATE_IDLE);
+    httpd_resp_set_type(req, "text/plain");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(req, body);
+}
+
 static esp_err_t wifi_post(httpd_req_t *req)
 {
     char body[320];
@@ -1194,7 +1220,7 @@ void diag_start(const char *name)
 
     httpd_config_t hcfg = HTTPD_DEFAULT_CONFIG();
     hcfg.lru_purge_enable = true;
-    hcfg.max_uri_handlers = 10;
+    hcfg.max_uri_handlers = 11;
     /* esp_http_server reserves 3 more sockets on top of this, so the default 7
      * lays claim to the whole lwIP pool and leaves nothing for MQTT or the OTA
      * download - which is exactly how an OTA fails with ESP_ERR_HTTP_CONNECT.
@@ -1211,6 +1237,7 @@ void diag_start(const char *name)
         { .uri = "/log",    .method = HTTP_GET,  .handler = log_get },
         { .uri = "/cmd",    .method = HTTP_POST, .handler = cmd_post },
         { .uri = "/go",     .method = HTTP_GET,  .handler = go_get },
+        { .uri = "/status", .method = HTTP_GET,  .handler = status_get },
         { .uri = "/wifi",   .method = HTTP_POST, .handler = wifi_post },
         { .uri = "/appass", .method = HTTP_POST, .handler = appass_post },
         { .uri = "/tune",   .method = HTTP_POST, .handler = tune_post },

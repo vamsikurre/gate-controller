@@ -5,6 +5,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "app_gate.h"
 
@@ -23,3 +24,12 @@
  */
 gate_movement_t gate_external_move(gate_position_t last_end, gate_position_t raw,
                                    uint32_t partial_ms, gate_movement_t tracking, bool busy);
+
+/**
+ * The /status body — the contract the LoRa relay parses. Exactly:
+ *   pos=<open|closed|partial|unknown> move=<opening|closing|none>
+ *   result=<none|reached|stopped|timeout|obstructed> busy=<0|1>\n
+ * (one line). snprintf semantics: returns the full length, buf always terminated.
+ */
+int gate_format_status(char *buf, size_t n, gate_position_t pos, gate_movement_t mv,
+                       gate_move_result_t res, bool busy);
