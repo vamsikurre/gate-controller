@@ -20,6 +20,7 @@
 #include "esp_netif.h"
 #include "esp_random.h"
 #include "esp_timer.h"
+#include "esp_system.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -28,8 +29,8 @@
 #include "board.h"
 #include "proto.h"
 #include "radio.h"
+#include "relay_config.h"
 #include "relay_logic.h"
-#include "secrets.h"
 
 static const char *TAG = "relay";
 
@@ -59,9 +60,15 @@ static uint64_t now_ms(void)
     return (uint64_t)esp_timer_get_time() / 1000;
 }
 
-static const uint8_t *key_for(int rid)
+/* This remote's current key, or false if unknown or disabled on the page. */
+static bool key_for(int rid, uint8_t out[LR_KEY_LEN])
 {
-    return (rid >= 1 && rid <= NUM_REMOTES) ? REMOTE_KEYS[rid - 1] : NULL;
+    if (rid < 1 || rid > NUM_REMOTES) return false;
+    relay_cfg_t c;
+    cfg_get(&c);
+    if (!c.renabled[rid - 1]) return false;
+    memcpy(out, c.rkey[rid - 1], LR_KEY_LEN);
+    return true;
 }
 
 /* ------------------------------------------------------------------ HTTP */
@@ -69,8 +76,10 @@ static const uint8_t *key_for(int rid)
 /* GET http://<ip><path>; no redirects. Fills body, returns HTTP status or -1. */
 static int http_get(int gate, const char *path, char *body, size_t cap)
 {
+    relay_cfg_t rc;
+    cfg_get(&rc);
     char url[160];
-    snprintf(url, sizeof url, "http://%s%s", GATE_IP[gate], path);
+    snprintf(url, sizeof url, "http://%s%s", rc.gate_ip[gate], path);
     esp_http_client_config_t cfg = {
         .url = url,
         .timeout_ms = HTTP_TIMEOUT_MS,
@@ -88,11 +97,19 @@ static int http_get(int gate, const char *path, char *body, size_t cap)
     return status;
 }
 
+bool relay_gate_test(int gate, char *body, size_t cap)
+{
+    relay_cfg_t c;
+    cfg_get(&c);
+    char path[64];
+    snprintf(path, sizeof path, "/status?k=%s", c.gate_key[gate]);
+    return http_get(gate, path, body, cap) == 200;
+}
+
 static bool gate_status(int gate, gate_status_t *st)
 {
-    char path[64], body[96];
-    snprintf(path, sizeof path, "/status?k=%s", GATE_KEY[gate]);
-    return http_get(gate, path, body, sizeof body) == 200 && rl_parse_status(body, st);
+    char body[96];
+    return relay_gate_test(gate, body, sizeof body) && rl_parse_status(body, st);
 }
 
 /* 1 = accepted, 0 = rejected (busy), -1 = unreachable */
@@ -100,8 +117,10 @@ static int gate_go(int gate, rl_action_t act)
 {
     static const char *const c[] = { [RL_ACT_OPEN] = "open", [RL_ACT_CLOSE] = "close",
                                      [RL_ACT_PARTIAL] = "partial", [RL_ACT_STOP] = "stop" };
+    relay_cfg_t cfg;
+    cfg_get(&cfg);
     char path[80], body[16];
-    snprintf(path, sizeof path, "/go?c=%s&k=%s", c[act], GATE_KEY[gate]);
+    snprintf(path, sizeof path, "/go?c=%s&k=%s", c[act], cfg.gate_key[gate]);
     int status = http_get(gate, path, body, sizeof body);
     ESP_LOGI(TAG, "gate %d /go c=%s -> %d %s", gate, c[act], status, status == 303 ? body : "");
     if (status != 303) return -1;
@@ -180,8 +199,11 @@ static void send_reply(const reply_t *r)
     }
     lr_msg_t m = { .type = LR_REPLY, .rid = r->rid, .stage = r->stage, .result = r->result };
     memcpy(m.nonce, r->nonce, LR_NONCE_LEN);
+    if (r->stage == LR_STAGE_FINAL || r->result != LR_RES_MOVING) rec_result(r->rid, r->result);
+    uint8_t key[LR_KEY_LEN];
+    if (!key_for(r->rid, key)) return;          /* disabled meanwhile */
     uint8_t pkt[LR_MAX_PKT];
-    size_t n = lr_encode(&m, key_for(r->rid), pkt);
+    size_t n = lr_encode(&m, key, pkt);
     if (!s_radio_ok) return;
     radio_send(pkt, n);
     /* keep the latest reply per remote: a retried CMD with this nonce gets it again */
@@ -194,15 +216,16 @@ static void send_reply(const reply_t *r)
 static void handle_packet(const uint8_t *buf, int len)
 {
     int rid = lr_peek_rid(buf, len);
-    const uint8_t *key = key_for(rid);
+    uint8_t key[LR_KEY_LEN];
     lr_msg_t m;
-    if (!key || lr_decode(buf, len, key, &m) != LR_OK) {
+    if (!key_for(rid, key) || lr_decode(buf, len, key, &m) != LR_OK) {
         ESP_LOGD(TAG, "dropped packet (rid %d)", rid);
         return;
     }
     rl_nonce_slot_t *slot = &s_nonce[rid - 1];
 
     if (m.type == LR_HELLO) {
+        rec_hello(rid, m.batt_mv, radio_rssi(), radio_snr());
         lr_msg_t r = { .type = LR_NONCE, .rid = (uint8_t)rid };
         memcpy(r.chal, m.chal, LR_NONCE_LEN);        /* binds this nonce to the remote's HELLO */
         esp_fill_random(r.nonce, LR_NONCE_LEN);
@@ -216,6 +239,7 @@ static void handle_packet(const uint8_t *buf, int len)
     switch (rl_nonce_check(slot, m.nonce, now_ms())) {
     case RL_FRESH: {
         ESP_LOGI(TAG, "remote %d: gate %d cmd %d", rid, m.gate, m.cmd);
+        rec_cmd(rid, m.gate, m.cmd);
         gate_req_t g = { .rid = (uint8_t)rid, .cmd = m.cmd };
         memcpy(g.nonce, m.nonce, LR_NONCE_LEN);
         xQueueSend(s_gate_q[m.gate], &g, 0);
@@ -268,9 +292,11 @@ static void wifi_start(void)
     ESP_ERROR_CHECK(esp_wifi_init(&init));
     esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, NULL);
     esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event, NULL);
+    relay_cfg_t c;
+    cfg_get(&c);
     wifi_config_t wc = {0};
-    strncpy((char *)wc.sta.ssid, WIFI_SSID, sizeof wc.sta.ssid);
-    strncpy((char *)wc.sta.password, WIFI_PASS, sizeof wc.sta.password);
+    strncpy((char *)wc.sta.ssid, c.wifi_ssid, sizeof wc.sta.ssid);
+    strncpy((char *)wc.sta.password, c.wifi_pass, sizeof wc.sta.password);
     esp_wifi_set_mode(WIFI_MODE_STA);
     esp_wifi_set_config(WIFI_IF_STA, &wc);
     esp_wifi_set_ps(WIFI_PS_NONE);       /* mains powered: keep HTTP latency low */
@@ -293,6 +319,17 @@ static int console_req(int argc, char **argv)
     return 1;
 }
 
+static int console_config(int argc, char **argv)
+{
+    if (argc == 2 && strcmp(argv[1], "reset") == 0) {
+        cfg_reset();
+        printf("settings back to secrets.h, rebooting\n");
+        esp_restart();
+    }
+    printf("usage: config reset\n");
+    return 1;
+}
+
 static void console_start(void)
 {
     esp_console_repl_t *repl = NULL;
@@ -303,6 +340,9 @@ static void console_start(void)
     const esp_console_cmd_t cmd = { .command = "req", .help = "req <front|back> <open|close|partial>",
                                     .func = console_req };
     esp_console_cmd_register(&cmd);
+    const esp_console_cmd_t cfgcmd = { .command = "config", .help = "config reset: back to secrets.h",
+                                       .func = console_config };
+    esp_console_cmd_register(&cfgcmd);
     ESP_ERROR_CHECK(esp_console_start_repl(repl));
 }
 
@@ -313,9 +353,16 @@ void relay_main(void)
         nvs_flash_erase();
         nvs_flash_init();
     }
+    cfg_init();
     wifi_start();
     s_radio_ok = radio_init();
-    if (!s_radio_ok) ESP_LOGE(TAG, "radio init failed; console still works");
+    if (!s_radio_ok) {
+        ESP_LOGE(TAG, "radio init failed; console still works");
+    } else {
+        relay_cfg_t c;
+        cfg_get(&c);
+        if (!radio_set_power(c.tx_dbm)) ESP_LOGW(TAG, "TX power %d dBm not accepted", c.tx_dbm);
+    }
 
     s_tx_q = xQueueCreate(8, sizeof(reply_t));
     for (int g = 0; g < 2; g++) {

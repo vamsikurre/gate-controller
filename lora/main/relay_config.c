@@ -1,0 +1,172 @@
+#include <string.h>
+#include <time.h>
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "nvs.h"
+#include "board.h"
+#include "relay_config.h"
+#include "secrets.h"
+#include "web_util.h"
+
+static const char *TAG = "cfg";
+
+#define SYNCED_EPOCH 1735689600   /* 2025-01-01: earlier means SNTP has not set the clock */
+
+static SemaphoreHandle_t s_mx;
+static nvs_handle_t s_nvs;
+static relay_cfg_t s_cfg;
+static remote_rec_t s_rec[2];
+
+static const char *const K_SETTINGS[] = { "ssid", "pass", "gip0", "gip1", "gkey0", "gkey1",
+                                          "rkey0", "rkey1", "ren0", "ren1", "txdbm" };
+
+static void load_str(const char *key, char *out, size_t cap, const char *def)
+{
+    size_t len = cap;
+    if (nvs_get_str(s_nvs, key, out, &len) != ESP_OK) {
+        strncpy(out, def, cap - 1);
+        out[cap - 1] = '\0';
+    }
+}
+
+static void load(void)
+{
+    load_str("ssid", s_cfg.wifi_ssid, sizeof s_cfg.wifi_ssid, WIFI_SSID);
+    load_str("pass", s_cfg.wifi_pass, sizeof s_cfg.wifi_pass, WIFI_PASS);
+    char k[16];
+    for (int i = 0; i < 2; i++) {
+        snprintf(k, sizeof k, "gip%d", i);
+        load_str(k, s_cfg.gate_ip[i], sizeof s_cfg.gate_ip[i], GATE_IP[i]);
+        snprintf(k, sizeof k, "gkey%d", i);
+        load_str(k, s_cfg.gate_key[i], sizeof s_cfg.gate_key[i], GATE_KEY[i]);
+        snprintf(k, sizeof k, "rkey%d", i);
+        size_t len = LR_KEY_LEN;
+        if (nvs_get_blob(s_nvs, k, s_cfg.rkey[i], &len) != ESP_OK || len != LR_KEY_LEN) {
+            memcpy(s_cfg.rkey[i], REMOTE_KEYS[i], LR_KEY_LEN);
+        }
+        snprintf(k, sizeof k, "ren%d", i);
+        uint8_t en = 1;
+        nvs_get_u8(s_nvs, k, &en);
+        s_cfg.renabled[i] = en != 0;
+        snprintf(k, sizeof k, "rec%d", i);
+        len = sizeof s_rec[i];
+        if (nvs_get_blob(s_nvs, k, &s_rec[i], &len) != ESP_OK || len != sizeof s_rec[i]) {
+            memset(&s_rec[i], 0, sizeof s_rec[i]);
+        }
+    }
+    int8_t dbm = LORA_POWER_DBM;
+    nvs_get_i8(s_nvs, "txdbm", &dbm);
+    s_cfg.tx_dbm = dbm;
+}
+
+void cfg_init(void)
+{
+    s_mx = xSemaphoreCreateMutex();
+    ESP_ERROR_CHECK(nvs_open("relay", NVS_READWRITE, &s_nvs));
+    load();
+}
+
+void cfg_get(relay_cfg_t *out)
+{
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    *out = s_cfg;
+    xSemaphoreGive(s_mx);
+}
+
+static bool valid(const relay_cfg_t *c)
+{
+    if (!wu_valid_ssid(c->wifi_ssid) || !wu_valid_wifi_pass(c->wifi_pass) || !wu_valid_power(c->tx_dbm)) {
+        return false;
+    }
+    for (int i = 0; i < 2; i++) {
+        if (!wu_valid_ip(c->gate_ip[i]) || !wu_valid_link_key(c->gate_key[i])) return false;
+    }
+    return true;
+}
+
+bool cfg_set(const relay_cfg_t *in)
+{
+    if (!valid(in)) return false;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    nvs_set_str(s_nvs, "ssid", in->wifi_ssid);
+    nvs_set_str(s_nvs, "pass", in->wifi_pass);
+    char k[16];
+    for (int i = 0; i < 2; i++) {
+        snprintf(k, sizeof k, "gip%d", i);
+        nvs_set_str(s_nvs, k, in->gate_ip[i]);
+        snprintf(k, sizeof k, "gkey%d", i);
+        nvs_set_str(s_nvs, k, in->gate_key[i]);
+        snprintf(k, sizeof k, "rkey%d", i);
+        nvs_set_blob(s_nvs, k, in->rkey[i], LR_KEY_LEN);
+        snprintf(k, sizeof k, "ren%d", i);
+        nvs_set_u8(s_nvs, k, in->renabled[i] ? 1 : 0);
+    }
+    nvs_set_i8(s_nvs, "txdbm", in->tx_dbm);
+    esp_err_t e = nvs_commit(s_nvs);
+    if (e == ESP_OK) s_cfg = *in;
+    xSemaphoreGive(s_mx);
+    if (e != ESP_OK) ESP_LOGE(TAG, "save failed: %s", esp_err_to_name(e));
+    return e == ESP_OK;
+}
+
+void cfg_reset(void)
+{
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    for (size_t i = 0; i < sizeof K_SETTINGS / sizeof K_SETTINGS[0]; i++) nvs_erase_key(s_nvs, K_SETTINGS[i]);
+    nvs_commit(s_nvs);
+    load();
+    xSemaphoreGive(s_mx);
+    ESP_LOGW(TAG, "settings reset to secrets.h");
+}
+
+static bool rid_ok(int rid)
+{
+    return rid >= 1 && rid <= 2;
+}
+
+void rec_hello(int rid, uint16_t batt_mv, float rssi, float snr)
+{
+    if (!rid_ok(rid)) return;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    remote_rec_t *r = &s_rec[rid - 1];
+    time_t now = time(NULL);
+    r->seen = true;
+    r->last_time = now >= SYNCED_EPOCH ? (int64_t)now : 0;
+    r->last_uptime_s = esp_timer_get_time() / 1000000;
+    r->batt_mv = batt_mv;
+    r->rssi = (int16_t)rssi;
+    r->snr = (int8_t)snr;
+    r->result = 0;
+    xSemaphoreGive(s_mx);
+}
+
+void rec_cmd(int rid, uint8_t gate, uint8_t cmd)
+{
+    if (!rid_ok(rid)) return;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    s_rec[rid - 1].gate = gate;
+    s_rec[rid - 1].cmd = cmd;
+    xSemaphoreGive(s_mx);
+}
+
+void rec_result(int rid, uint8_t result)
+{
+    if (!rid_ok(rid)) return;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    s_rec[rid - 1].result = result;
+    char k[16];
+    snprintf(k, sizeof k, "rec%d", rid - 1);
+    nvs_set_blob(s_nvs, k, &s_rec[rid - 1], sizeof s_rec[rid - 1]);
+    nvs_commit(s_nvs);
+    xSemaphoreGive(s_mx);
+}
+
+void rec_get(int rid, remote_rec_t *out)
+{
+    if (!rid_ok(rid)) { memset(out, 0, sizeof *out); return; }
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    *out = s_rec[rid - 1];
+    xSemaphoreGive(s_mx);
+}

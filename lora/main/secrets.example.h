@@ -6,6 +6,9 @@
 #include <stdint.h>
 #include "proto.h"
 
+/* Relay only: password for the relay's web page and its fallback hotspot (>= 8 chars) */
+#define RELAY_PAGE_PASS "change-me-123"
+
 /* Relay only: house Wi-Fi */
 #define WIFI_SSID "your-ssid"
 #define WIFI_PASS "your-password"
@@ -21,7 +24,9 @@ static const char *const GATE_KEY[2] = {
 };
 
 /* Both roles: one key per remote, index = remote id - 1. A remote only uses its own;
- * the relay holds all. To revoke a lost remote, change its key here and reflash the relay. */
+ * the relay holds all. These are first-boot defaults: once the relay has run, its web page
+ * wins. To revoke a lost remote use the page (Disable or New key), or `config reset` on the
+ * relay console and reflash. */
 static const uint8_t REMOTE_KEYS[2][LR_KEY_LEN] = {
     { 0 },
     { 0 },

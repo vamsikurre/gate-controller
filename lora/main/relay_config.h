@@ -1,0 +1,41 @@
+/*
+ * relay_config.h — relay settings and per-remote records, kept in NVS.
+ * First boot (or a missing key) takes values from secrets.h; after that the
+ * stored values win. cfg_reset() goes back to secrets.h (records are kept).
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "proto.h"
+
+typedef struct {
+    char    wifi_ssid[33], wifi_pass[64];
+    char    gate_ip[2][40], gate_key[2][33];
+    uint8_t rkey[2][LR_KEY_LEN];
+    bool    renabled[2];
+    int8_t  tx_dbm;
+} relay_cfg_t;
+
+typedef struct {
+    bool     seen;
+    int64_t  last_time;       /* unix seconds; 0 if the clock was not synced */
+    int64_t  last_uptime_s;   /* esp_timer seconds at that moment */
+    uint16_t batt_mv;
+    int16_t  rssi;            /* dBm */
+    int8_t   snr;             /* dB */
+    uint8_t  gate, cmd, result;   /* result 0 = none yet */
+} remote_rec_t;
+
+void cfg_init(void);                   /* nvs_flash_init() first */
+void cfg_get(relay_cfg_t *out);        /* consistent snapshot */
+bool cfg_set(const relay_cfg_t *in);   /* validates every field; false = nothing saved */
+void cfg_reset(void);                  /* erase settings (not records); caller reboots */
+
+void rec_hello(int rid, uint16_t batt_mv, float rssi, float snr);
+void rec_cmd(int rid, uint8_t gate, uint8_t cmd);
+void rec_result(int rid, uint8_t result);   /* also persists the record */
+void rec_get(int rid, remote_rec_t *out);
+
+/* GET /status from a gate with the current settings (relay_main.c). true on HTTP 200. */
+bool relay_gate_test(int gate, char *body, size_t cap);
