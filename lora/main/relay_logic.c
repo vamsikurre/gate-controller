@@ -2,17 +2,17 @@
 #include <string.h>
 #include "relay_logic.h"
 
-void rl_nonce_issue(rl_nonce_slot_t *s, const uint8_t fresh[LR_NONCE_LEN], uint32_t now_ms)
+void rl_nonce_issue(rl_nonce_slot_t *s, const uint8_t fresh[LR_NONCE_LEN], uint64_t now_ms)
 {
     memcpy(s->nonce, fresh, LR_NONCE_LEN);
     s->issued_ms = now_ms;
     s->live = true;
 }
 
-rl_check_t rl_nonce_check(rl_nonce_slot_t *s, const uint8_t nonce[LR_NONCE_LEN], uint32_t now_ms)
+rl_check_t rl_nonce_check(rl_nonce_slot_t *s, const uint8_t nonce[LR_NONCE_LEN], uint64_t now_ms)
 {
     if (s->live && memcmp(s->nonce, nonce, LR_NONCE_LEN) == 0 &&
-        (uint32_t)(now_ms - s->issued_ms) < RL_NONCE_TTL_MS) {
+        now_ms >= s->issued_ms && now_ms - s->issued_ms < RL_NONCE_TTL_MS) {
         s->live = false;
         memcpy(s->used, nonce, LR_NONCE_LEN);
         s->has_used = true;
@@ -62,11 +62,11 @@ rl_action_t rl_decide(lr_cmd_t cmd, const gate_status_t *st, lr_result_t *immedi
         *immediate = LR_RES_MOVING;
         return RL_ACT_NONE;
     }
-    if (cmd == LR_CMD_OPEN && st->pos == GS_POS_OPEN) {
+    if (!st->busy && cmd == LR_CMD_OPEN && st->pos == GS_POS_OPEN) {
         *immediate = LR_RES_OPEN;
         return RL_ACT_NONE;
     }
-    if (cmd == LR_CMD_CLOSE && st->pos == GS_POS_CLOSED) {
+    if (!st->busy && cmd == LR_CMD_CLOSE && st->pos == GS_POS_CLOSED) {
         *immediate = LR_RES_CLOSED;
         return RL_ACT_NONE;
     }
@@ -90,10 +90,11 @@ bool rl_final(const gate_status_t *st, lr_result_t *out)
     return true;
 }
 
-void rl_job_add(rl_job_t *j, uint8_t rid, const uint8_t nonce[LR_NONCE_LEN], uint32_t now_ms)
+void rl_job_add(rl_job_t *j, uint8_t rid, const uint8_t nonce[LR_NONCE_LEN], uint64_t now_ms, lr_cmd_t cmd)
 {
     if (!j->active) {
         j->active = true;
+        j->cmd = (uint8_t)cmd;
         j->started_ms = now_ms;
         j->n = 0;
     }
@@ -108,4 +109,9 @@ void rl_job_add(rl_job_t *j, uint8_t rid, const uint8_t nonce[LR_NONCE_LEN], uin
         memcpy(j->req[j->n].nonce, nonce, LR_NONCE_LEN);
         j->n++;
     }
+}
+
+bool rl_job_joins(const rl_job_t *j, lr_cmd_t cmd)
+{
+    return j->active && j->cmd == (uint8_t)cmd;
 }

@@ -5,8 +5,8 @@
 static size_t body_len(uint8_t type)
 {
     switch (type) {
-    case LR_HELLO: return 2;
-    case LR_NONCE: return 2 + LR_NONCE_LEN;
+    case LR_HELLO: return 2 + LR_NONCE_LEN;
+    case LR_NONCE: return 2 + 2 * LR_NONCE_LEN;
     case LR_CMD:   return 4 + LR_NONCE_LEN;
     case LR_REPLY: return 4 + LR_NONCE_LEN;
     default:       return 0;
@@ -20,6 +20,7 @@ size_t lr_encode(const lr_msg_t *m, const uint8_t key[LR_KEY_LEN], uint8_t out[L
     out[n++] = m->rid;
     if (m->type == LR_CMD)   { out[n++] = m->gate;  out[n++] = m->cmd; }
     if (m->type == LR_REPLY) { out[n++] = m->stage; out[n++] = m->result; }
+    if (m->type == LR_HELLO || m->type == LR_NONCE) { memcpy(out + n, m->chal, LR_NONCE_LEN); n += LR_NONCE_LEN; }
     if (m->type != LR_HELLO) { memcpy(out + n, m->nonce, LR_NONCE_LEN); n += LR_NONCE_LEN; }
 
     uint8_t mac[32];
@@ -52,6 +53,7 @@ lr_err_t lr_decode(const uint8_t *buf, size_t len, const uint8_t key[LR_KEY_LEN]
         m.result = buf[n++];
         if (m.stage > LR_STAGE_FINAL || m.result < LR_RES_MOVING || m.result > LR_RES_FAULT) return LR_BAD_FIELD;
     }
+    if (m.type == LR_HELLO || m.type == LR_NONCE) { memcpy(m.chal, buf + n, LR_NONCE_LEN); n += LR_NONCE_LEN; }
     if (m.type != LR_HELLO) memcpy(m.nonce, buf + n, LR_NONCE_LEN);
     *out = m;
     return LR_OK;

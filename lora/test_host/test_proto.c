@@ -30,15 +30,17 @@ static void test_each_packet_type_roundtrip(void)
     lr_msg_t d;
 
     lr_msg_t h = { .type = LR_HELLO, .rid = 2 };
+    memset(h.chal, 0x5A, LR_NONCE_LEN);
     size_t n = lr_encode(&h, KEY, buf);
-    assert(n == 10);
-    assert(lr_decode(buf, n, KEY, &d) == LR_OK && d.type == LR_HELLO && d.rid == 2);
+    assert(n == 18);
+    assert(lr_decode(buf, n, KEY, &d) == LR_OK && d.type == LR_HELLO && d.rid == 2 && d.chal[3] == 0x5A);
 
     lr_msg_t nn = { .type = LR_NONCE, .rid = 2 };
+    memset(nn.chal, 0x5A, LR_NONCE_LEN);
     memset(nn.nonce, 0xA5, LR_NONCE_LEN);
     n = lr_encode(&nn, KEY, buf);
-    assert(n == 18);
-    assert(lr_decode(buf, n, KEY, &d) == LR_OK && d.type == LR_NONCE && d.nonce[7] == 0xA5);
+    assert(n == 26);
+    assert(lr_decode(buf, n, KEY, &d) == LR_OK && d.type == LR_NONCE && d.nonce[7] == 0xA5 && d.chal[0] == 0x5A);
 
     lr_msg_t r = { .type = LR_REPLY, .rid = 1, .stage = LR_STAGE_FINAL, .result = LR_RES_CLOSED };
     memset(r.nonce, 0x3C, LR_NONCE_LEN);
@@ -92,6 +94,17 @@ static void test_type_confusion_rejected(void)
     assert(lr_decode(buf, n, KEY, &d) == LR_BAD_TYPE);
 }
 
+static void test_nonce_challenge_is_signed(void)
+{
+    /* the NONCE echoes the HELLO's challenge under the MAC: changing it breaks the MAC */
+    lr_msg_t nn = { .type = LR_NONCE, .rid = 1 }, d;
+    memset(nn.chal, 0x11, LR_NONCE_LEN);
+    uint8_t buf[LR_MAX_PKT];
+    size_t n = lr_encode(&nn, KEY, buf);
+    buf[2] ^= 0xFF;                      /* first challenge byte */
+    assert(lr_decode(buf, n, KEY, &d) == LR_BAD_MAC);
+}
+
 static void test_field_range_rejected(void)
 {
     lr_msg_t m = cmd_msg(), d;
@@ -113,6 +126,7 @@ int main(void)
     test_wrong_key_rejected();
     test_truncated_rejected();
     test_type_confusion_rejected();
+    test_nonce_challenge_is_signed();
     test_field_range_rejected();
     puts("test_proto OK");
     return 0;

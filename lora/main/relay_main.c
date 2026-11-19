@@ -54,9 +54,9 @@ static size_t s_ack_len[NUM_REMOTES];
 static uint8_t s_ack_nonce[NUM_REMOTES][LR_NONCE_LEN];
 static bool s_radio_ok;
 
-static uint32_t now_ms(void)
+static uint64_t now_ms(void)
 {
-    return (uint32_t)(esp_timer_get_time() / 1000);
+    return (uint64_t)esp_timer_get_time() / 1000;
 }
 
 static const uint8_t *key_for(int rid)
@@ -126,6 +126,11 @@ static void gate_task(void *arg)
         gate_req_t req;
         TickType_t wait = job.active ? pdMS_TO_TICKS(RELAY_POLL_MS) : portMAX_DELAY;
         if (xQueueReceive(s_gate_q[gate], &req, wait) == pdTRUE) {
+            if (rl_job_joins(&job, (lr_cmd_t)req.cmd)) {      /* same command already running */
+                reply(req.nonce, req.rid, LR_STAGE_ACK, LR_RES_MOVING);
+                rl_job_add(&job, req.rid, req.nonce, now_ms(), (lr_cmd_t)req.cmd);
+                continue;
+            }
             gate_status_t st;
             if (!gate_status(gate, &st)) {
                 reply(req.nonce, req.rid, LR_STAGE_ACK, LR_RES_UNREACHABLE);
@@ -143,7 +148,7 @@ static void gate_task(void *arg)
                 if (r == 0) { reply(req.nonce, req.rid, LR_STAGE_ACK, LR_RES_BUSY); continue; }
             }
             reply(req.nonce, req.rid, LR_STAGE_ACK, LR_RES_MOVING);
-            rl_job_add(&job, req.rid, req.nonce, now_ms());
+            rl_job_add(&job, req.rid, req.nonce, now_ms(), (lr_cmd_t)req.cmd);
             continue;
         }
 
@@ -151,7 +156,7 @@ static void gate_task(void *arg)
         gate_status_t st;
         lr_result_t fin;
         bool done = gate_status(gate, &st) && rl_final(&st, &fin);
-        if (!done && (uint32_t)(now_ms() - job.started_ms) >= RELAY_FINAL_TIMEOUT_MS) {
+        if (!done && now_ms() - job.started_ms >= RELAY_FINAL_TIMEOUT_MS) {
             fin = LR_RES_FAULT;
             done = true;
         }
@@ -199,6 +204,7 @@ static void handle_packet(const uint8_t *buf, int len)
 
     if (m.type == LR_HELLO) {
         lr_msg_t r = { .type = LR_NONCE, .rid = (uint8_t)rid };
+        memcpy(r.chal, m.chal, LR_NONCE_LEN);        /* binds this nonce to the remote's HELLO */
         esp_fill_random(r.nonce, LR_NONCE_LEN);
         rl_nonce_issue(slot, r.nonce, now_ms());
         uint8_t pkt[LR_MAX_PKT];

@@ -22,3 +22,17 @@ int gate_format_status(char *buf, size_t n, gate_position_t pos, gate_movement_t
     return snprintf(buf, n, "pos=%s move=%s result=%s busy=%d\n",
                     pos_s[pos], mv_s[mv], res_s[res], busy ? 1 : 0);
 }
+
+gate_position_t gate_track_last_end(gate_position_t last_end, gate_position_t raw,
+                                    gate_movement_t tracking, bool busy)
+{
+    if (tracking != GATE_MOVE_NONE || busy) return GATE_POS_PARTIAL;
+    if (raw == GATE_POS_OPEN || raw == GATE_POS_CLOSED) return raw;
+    return last_end;
+}
+
+gate_movement_t gate_reported_move(gate_movement_t tracking, gate_state_t state)
+{
+    if (tracking == GATE_MOVE_NONE && state == GATE_STATE_PARTIAL_WAIT) return GATE_MOVE_OPENING;
+    return tracking;
+}

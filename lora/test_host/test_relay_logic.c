@@ -21,9 +21,9 @@ static void test_nonce_expired(void)
     uint8_t a[LR_NONCE_LEN];
     nonce_of(a, 0x22);
     rl_nonce_issue(&s, a, 1000);
-    assert(rl_nonce_check(&s, a, 4000) == RL_REJECT);
+    assert(rl_nonce_check(&s, a, 11000) == RL_REJECT);
     rl_nonce_issue(&s, a, 1000);
-    assert(rl_nonce_check(&s, a, 3999) == RL_FRESH);
+    assert(rl_nonce_check(&s, a, 10999) == RL_FRESH);
 }
 
 static void test_nonce_reissue_voids_old(void)
@@ -47,14 +47,14 @@ static void test_nonce_zeroed_slot_rejects(void)
 
 static void test_nonce_ttl_across_wrap(void)
 {
+    /* an unused nonce must never come back to life when a 32-bit ms counter would wrap */
     rl_nonce_slot_t s = {0};
     uint8_t a[LR_NONCE_LEN];
     nonce_of(a, 0x55);
-    rl_nonce_issue(&s, a, 0xFFFFFF00u);
-    assert(rl_nonce_check(&s, a, 0x00000500u) == RL_FRESH);      /* 1536 ms later */
-    rl_nonce_slot_t t = {0};
-    rl_nonce_issue(&t, a, 0xFFFFF000u);
-    assert(rl_nonce_check(&t, a, 0x00000100u) == RL_REJECT);     /* 4352 ms later */
+    rl_nonce_issue(&s, a, 1000);
+    assert(rl_nonce_check(&s, a, 1000ULL + (1ULL << 32) + 100) == RL_REJECT);
+    rl_nonce_issue(&s, a, 0xFFFFFF00ULL);
+    assert(rl_nonce_check(&s, a, 0x100000500ULL) == RL_FRESH);   /* 1536 ms later */
 }
 
 static void test_parse_status_ok(void)
@@ -114,6 +114,26 @@ static void test_decide_matrix(void)
     expect(LR_CMD_CLOSE,   gs(GS_POS_PARTIAL, GS_MOVE_CLOSING), RL_ACT_NONE, LR_RES_MOVING);
 }
 
+static void test_decide_busy_never_already_there(void)
+{
+    /* busy at an end (e.g. a CLOSE pulse just started at pos=open): send, let the gate decide */
+    gate_status_t st = { .pos = GS_POS_OPEN, .move = GS_MOVE_NONE, .result = GS_RES_NONE, .busy = true };
+    lr_result_t r = (lr_result_t)0;
+    assert(rl_decide(LR_CMD_OPEN, &st, &r) == RL_ACT_OPEN);
+    assert(r == 0);
+}
+
+static void test_job_same_command_joins(void)
+{
+    rl_job_t j = {0};
+    uint8_t a[LR_NONCE_LEN];
+    nonce_of(a, 9);
+    assert(!rl_job_joins(&j, LR_CMD_OPEN));
+    rl_job_add(&j, 1, a, 100, LR_CMD_OPEN);
+    assert(rl_job_joins(&j, LR_CMD_OPEN));
+    assert(!rl_job_joins(&j, LR_CMD_CLOSE));
+}
+
 static void final_is(gs_pos_t p, gs_res_t res, bool busy, gs_move_t m, bool done, int want)
 {
     gate_status_t st = { .pos = p, .move = m, .result = res, .busy = busy };
@@ -140,11 +160,11 @@ static void test_job_two_requesters_both_notified(void)
     rl_job_t j = {0};
     uint8_t a[LR_NONCE_LEN], b[LR_NONCE_LEN], c[LR_NONCE_LEN];
     nonce_of(a, 1); nonce_of(b, 2); nonce_of(c, 3);
-    rl_job_add(&j, 1, a, 100);
+    rl_job_add(&j, 1, a, 100, LR_CMD_OPEN);
     assert(j.active && j.started_ms == 100 && j.n == 1);
-    rl_job_add(&j, 2, b, 200);
+    rl_job_add(&j, 2, b, 200, LR_CMD_OPEN);
     assert(j.n == 2 && j.started_ms == 100);
-    rl_job_add(&j, 1, c, 300);
+    rl_job_add(&j, 1, c, 300, LR_CMD_OPEN);
     assert(j.n == 2);
     int found = 0;
     for (int i = 0; i < j.n; i++) {
@@ -167,6 +187,8 @@ int main(void)
     test_decide_matrix();
     test_final_mapping();
     test_job_two_requesters_both_notified();
+    test_decide_busy_never_already_there();
+    test_job_same_command_joins();
     puts("test_relay_logic OK");
     return 0;
 }

@@ -868,14 +868,8 @@ static void position_monitor_task(void *arg)
         }
 
         /* --- 1b. Moves started outside this firmware --- */
-        if (raw_pos == GATE_POS_PARTIAL) {
-            partial_ms += POSITION_POLL_MS;
-        } else {
-            partial_ms = 0;
-            if (raw_pos == GATE_POS_OPEN || raw_pos == GATE_POS_CLOSED) {
-                last_end = raw_pos;
-            }
-        }
+        partial_ms = raw_pos == GATE_POS_PARTIAL ? partial_ms + POSITION_POLL_MS : 0;
+        last_end = gate_track_last_end(last_end, raw_pos, s_movement, s_state != GATE_STATE_IDLE);
         gate_movement_t ext = gate_external_move(last_end, raw_pos, partial_ms,
                                                  s_movement, s_state != GATE_STATE_IDLE);
         if (ext != GATE_MOVE_NONE) {

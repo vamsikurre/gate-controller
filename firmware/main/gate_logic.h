@@ -33,3 +33,18 @@ gate_movement_t gate_external_move(gate_position_t last_end, gate_position_t raw
  */
 int gate_format_status(char *buf, size_t n, gate_position_t pos, gate_movement_t mv,
                        gate_move_result_t res, bool busy);
+
+/**
+ * Update the "last end the gate left from" marker used by gate_external_move().
+ * While this firmware owns a move (tracking or state machine busy) the marker is
+ * consumed (PARTIAL), so a move we started and then stopped mid-travel is never
+ * mistaken for an external one. An end reading re-arms it when idle.
+ */
+gate_position_t gate_track_last_end(gate_position_t last_end, gate_position_t raw,
+                                    gate_movement_t tracking, bool busy);
+
+/**
+ * Movement as /status reports it: a partial open's timed opening phase runs
+ * without movement tracking, so report it as opening.
+ */
+gate_movement_t gate_reported_move(gate_movement_t tracking, gate_state_t state);

@@ -57,6 +57,32 @@ static void test_format_status_truncates(void)
     assert(strlen(b) == 7);
 }
 
+static void test_last_end_consumed_while_firmware_moves(void)
+{
+    /* our own move from CLOSED, stopped mid-travel: no phantom external move after */
+    gate_position_t e = GATE_POS_CLOSED;
+    e = gate_track_last_end(e, GATE_POS_PARTIAL, GATE_MOVE_OPENING, true);
+    assert(e == GATE_POS_PARTIAL);
+    e = gate_track_last_end(e, GATE_POS_PARTIAL, GATE_MOVE_NONE, false);   /* stopped, idle */
+    assert(gate_external_move(e, GATE_POS_PARTIAL, 5000, GATE_MOVE_NONE, false) == GATE_MOVE_NONE);
+}
+
+static void test_last_end_rearmed_at_an_end(void)
+{
+    gate_position_t e = GATE_POS_PARTIAL;
+    e = gate_track_last_end(e, GATE_POS_OPEN, GATE_MOVE_NONE, false);
+    assert(e == GATE_POS_OPEN);
+    e = gate_track_last_end(e, GATE_POS_PARTIAL, GATE_MOVE_NONE, false);  /* external departure */
+    assert(e == GATE_POS_OPEN);
+}
+
+static void test_reported_move_partial_wait_is_opening(void)
+{
+    assert(gate_reported_move(GATE_MOVE_NONE, GATE_STATE_PARTIAL_WAIT) == GATE_MOVE_OPENING);
+    assert(gate_reported_move(GATE_MOVE_NONE, GATE_STATE_IDLE) == GATE_MOVE_NONE);
+    assert(gate_reported_move(GATE_MOVE_CLOSING, GATE_STATE_PULSING) == GATE_MOVE_CLOSING);
+}
+
 int main(void)
 {
     test_external_move_from_closed();
@@ -68,6 +94,9 @@ int main(void)
     test_format_status_open_reached();
     test_format_status_closing_busy();
     test_format_status_truncates();
+    test_last_end_consumed_while_firmware_moves();
+    test_last_end_rearmed_at_an_end();
+    test_reported_move_partial_wait_is_opening();
     puts("OK");
     return 0;
 }

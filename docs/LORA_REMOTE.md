@@ -105,7 +105,9 @@ shows `/go`, the ACK and the FINAL the remotes would get.
 | purple ×3 | battery too low, nothing sent — charge it |
 
 Buttons: OPEN, double-click OPEN = partial open, CLOSE. Pressing the other button
-while the gate moves stops it. The slide switch picks the gate.
+while the gate moves stops it (from either remote). The slide switch picks the gate.
+A button held down (stuck, or squeezed in a pocket) does not keep transmitting:
+the remote ignores it and re-checks once a minute until it is released.
 
 ## Bench results
 

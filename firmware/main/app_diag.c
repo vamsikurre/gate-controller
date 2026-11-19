@@ -811,8 +811,10 @@ static esp_err_t status_get(httpd_req_t *req)
         return ESP_FAIL;
     }
     char body[80];
-    gate_format_status(body, sizeof(body), gate_get_position(), gate_get_movement(),
-                       gate_get_move_result(), gate_get_state() != GATE_STATE_IDLE);
+    gate_state_t state = gate_get_state();
+    gate_format_status(body, sizeof(body), gate_get_position(),
+                       gate_reported_move(gate_get_movement(), state),
+                       gate_get_move_result(), state != GATE_STATE_IDLE);
     httpd_resp_set_type(req, "text/plain");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_sendstr(req, body);

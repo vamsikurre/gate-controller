@@ -2,11 +2,13 @@
  * proto.h — LoRa remote <-> relay packets. Pure C, host-testable.
  *
  * Wire layout (MAC = first LR_MAC_LEN bytes of HMAC-SHA256(key, all preceding bytes)):
- *   HELLO [type][rid][mac8]                        10 B  remote -> relay: "give me a nonce"
- *   NONCE [type][rid][nonce8][mac8]                18 B  relay  -> remote
- *   CMD   [type][rid][gate][cmd][nonce8][mac8]     20 B  remote -> relay, valid once, ~3 s
+ *   HELLO [type][rid][chal8][mac8]                 18 B  remote -> relay: "give me a nonce"
+ *   NONCE [type][rid][chal8][nonce8][mac8]         26 B  relay  -> remote, echoes the challenge
+ *   CMD   [type][rid][gate][cmd][nonce8][mac8]     20 B  remote -> relay, valid once, 10 s
  *   REPLY [type][rid][stage][result][nonce8][mac8] 20 B  relay  -> remote, bound to the nonce
  * The type byte is inside the MAC, so one kind of packet cannot pass as another.
+ * chal is the remote's fresh random challenge: a replayed old NONCE (and the old
+ * replies bound to it) cannot fool a remote, which only accepts its own challenge.
  */
 #pragma once
 
@@ -16,7 +18,7 @@
 #define LR_KEY_LEN   16
 #define LR_NONCE_LEN 8
 #define LR_MAC_LEN   8
-#define LR_MAX_PKT   20
+#define LR_MAX_PKT   26
 
 typedef enum { LR_HELLO = 1, LR_NONCE = 2, LR_CMD = 3, LR_REPLY = 4 } lr_type_t;
 typedef enum { LR_GATE_FRONT = 0, LR_GATE_BACK = 1 } lr_gate_t;
@@ -36,6 +38,7 @@ typedef enum { LR_OK = 0, LR_BAD_LEN, LR_BAD_TYPE, LR_BAD_FIELD, LR_BAD_MAC } lr
 typedef struct {
     uint8_t type, rid, gate, cmd, stage, result;
     uint8_t nonce[LR_NONCE_LEN];
+    uint8_t chal[LR_NONCE_LEN];      /* HELLO and NONCE only */
 } lr_msg_t;
 
 /* Serialise m (fields are not validated) and append its MAC. Returns the length. */

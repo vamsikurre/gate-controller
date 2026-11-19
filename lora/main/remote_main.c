@@ -1,10 +1,11 @@
 /*
  * remote_main.c — handheld remote. One button press = one pass, then deep sleep.
  *
- *   wake on OPEN/CLOSE -> battery check -> (both held 3 s: stay awake for flashing)
- *   -> HELLO -> (OPEN: count presses for 400 ms, double = partial) -> read gate switch
- *   -> NONCE -> CMD signed over the nonce -> ACK -> (moving: wait for FINAL) -> LED
- *   -> low-battery blink -> deep sleep
+ *   wake on OPEN/CLOSE -> (OPEN: count presses for 400 ms, double = partial)
+ *   -> battery check -> (both held 3 s: stay awake for flashing) -> read gate switch
+ *   -> HELLO(challenge) -> NONCE(echoing it) -> CMD signed over the nonce -> ACK
+ *   -> while moving: wait for FINAL, and a new press sends a new command (stop)
+ *   -> LED -> low-battery blink -> deep sleep
  */
 #include "sdkconfig.h"
 #if CONFIG_LORA_ROLE_REMOTE   /* relay builds have no remote id */
@@ -13,11 +14,11 @@
 #include "driver/gpio.h"
 #include "driver/rtc_io.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "esp_sleep.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "sdkconfig.h"
 #include "batt.h"
 #include "board.h"
 #include "led.h"
@@ -31,6 +32,7 @@ static const char *TAG = "remote";
 #define RID CONFIG_LORA_REMOTE_ID
 #define KEY (REMOTE_KEYS[RID - 1])
 #define SAMPLE_MS 5
+#define STUCK_WAKE_S 60
 
 static uint32_t now_ms(void)
 {
@@ -66,100 +68,158 @@ static lr_gate_t read_gate(void)
     return level == 0 ? LR_GATE_FRONT : LR_GATE_BACK;
 }
 
+/* SX1262 control pins are held through deep sleep (NSS high keeps it asleep,
+ * RXEN low keeps the LNA off); released here before the radio is used. */
+static void radio_pins_release(void)
+{
+    gpio_hold_dis(PIN_LORA_NSS);
+    gpio_hold_dis(PIN_LORA_RXEN);
+    gpio_deep_sleep_hold_dis();
+}
+
+static void radio_pins_hold(void)
+{
+    gpio_set_direction(PIN_LORA_NSS, GPIO_MODE_OUTPUT);
+    gpio_set_level(PIN_LORA_NSS, 1);
+    gpio_set_direction(PIN_LORA_RXEN, GPIO_MODE_OUTPUT);
+    gpio_set_level(PIN_LORA_RXEN, 0);
+    gpio_hold_en(PIN_LORA_NSS);
+    gpio_hold_en(PIN_LORA_RXEN);
+    gpio_deep_sleep_hold_en();
+}
+
 static void go_to_sleep(void)
 {
     radio_sleep();
     led_off();
-    /* a still-held button would wake us straight away */
     for (int i = 0; i < 300 && (pressed(PIN_BTN_OPEN) || pressed(PIN_BTN_CLOSE)); i++) {
         vTaskDelay(pdMS_TO_TICKS(10));
     }
+    /* A button still held (stuck, or pressed in a pocket) would wake us at once,
+     * over and over: wake only on the free button, plus a timer to re-check. */
+    uint64_t mask = 0;
     const int pins[] = { PIN_BTN_OPEN, PIN_BTN_CLOSE };
     for (int i = 0; i < 2; i++) {
+        bool held = pressed(pins[i]);
         rtc_gpio_init(pins[i]);
         rtc_gpio_set_direction(pins[i], RTC_GPIO_MODE_INPUT_ONLY);
         rtc_gpio_pullup_en(pins[i]);
         rtc_gpio_pulldown_dis(pins[i]);
+        if (!held) mask |= 1ULL << pins[i];
     }
+    if (mask != ((1ULL << PIN_BTN_OPEN) | (1ULL << PIN_BTN_CLOSE))) {
+        ESP_LOGW(TAG, "button held: timer wake in %d s", STUCK_WAKE_S);
+        esp_sleep_enable_timer_wakeup((uint64_t)STUCK_WAKE_S * 1000000);
+    }
+    if (mask) esp_sleep_enable_ext1_wakeup(mask, ESP_EXT1_WAKEUP_ANY_LOW);
     esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);   /* keep the pull-ups */
-    esp_sleep_enable_ext1_wakeup((1ULL << PIN_BTN_OPEN) | (1ULL << PIN_BTN_CLOSE), ESP_EXT1_WAKEUP_ANY_LOW);
+    radio_pins_hold();
     ESP_LOGI(TAG, "deep sleep");
     esp_deep_sleep_start();
 }
 
-/* Wait for a valid packet of `type` for this remote. nonce: must match, or NULL for any.
- * stage: required stage for replies, or -1 for any. Ignores everything else. */
-static bool wait_msg(uint8_t type, const uint8_t *nonce, int stage, uint32_t ms, lr_msg_t *out)
+/* Wait for a valid packet of `type` for this remote. match: its nonce (replies)
+ * or chal (NONCE) must equal this, or NULL for any. stage: required reply stage,
+ * or -1. Ignores everything else. If watch_buttons, returns early with *press set
+ * to the button pressed (after both were seen released). */
+static bool wait_msg(uint8_t type, const uint8_t *match, int stage, uint32_t ms, lr_msg_t *out,
+                     bool watch_buttons, int *press)
 {
     uint32_t start = now_ms();
+    bool released = false;
     uint8_t buf[LR_MAX_PKT + 8];
     for (;;) {
         uint32_t used = now_ms() - start;
         if (used >= ms) return false;
-        int n = radio_recv(buf, sizeof buf, ms - used);
+        uint32_t slice = ms - used;
+        if (watch_buttons) {
+            if (slice > 50) slice = 50;
+            bool o = pressed(PIN_BTN_OPEN), c = pressed(PIN_BTN_CLOSE);
+            if (!o && !c) released = true;
+            else if (released) { *press = o ? PIN_BTN_OPEN : PIN_BTN_CLOSE; return false; }
+        }
+        int n = radio_recv(buf, sizeof buf, slice);
         if (n <= 0 || lr_peek_rid(buf, n) != RID) continue;
         lr_msg_t m;
         if (lr_decode(buf, n, KEY, &m) != LR_OK || m.type != type) continue;
-        if (nonce && memcmp(m.nonce, nonce, LR_NONCE_LEN) != 0) continue;
+        if (match && memcmp(type == LR_NONCE ? m.chal : m.nonce, match, LR_NONCE_LEN) != 0) continue;
         if (stage >= 0 && m.stage != stage) continue;
         *out = m;
         return true;
     }
 }
 
-/* HELLO/NONCE/CMD/ACK. Returns the ACK (or immediate FINAL) reply, or false. */
-static bool exchange(lr_gate_t gate, lr_cmd_t cmd, bool hello_sent, lr_msg_t *reply)
+/* HELLO/NONCE/CMD/ACK, one round. Retries resend identical bytes; a lost-ACK
+ * command is never re-issued under a new nonce (it could run twice). */
+static bool exchange(lr_gate_t gate, lr_cmd_t cmd, lr_msg_t *reply)
 {
-    uint8_t hello[LR_MAX_PKT];
     lr_msg_t h = { .type = LR_HELLO, .rid = RID };
+    esp_fill_random(h.chal, LR_NONCE_LEN);
+    uint8_t hello[LR_MAX_PKT];
     size_t hello_len = lr_encode(&h, KEY, hello);
 
-    for (int round = 0; round < 2; round++) {          /* round 2: nonce expired, start over once */
-        lr_msg_t nm;
-        bool got = false;
-        for (int t = 0; t < MAX_TRIES && !got; t++) {
-            if (!hello_sent) radio_send(hello, hello_len);
-            hello_sent = false;
-            got = wait_msg(LR_NONCE, NULL, -1, NONCE_WAIT_MS, &nm);
-        }
-        if (!got) return false;
+    lr_msg_t nm;
+    bool got = false;
+    for (int t = 0; t < MAX_TRIES && !got; t++) {
+        radio_send(hello, hello_len);
+        got = wait_msg(LR_NONCE, h.chal, -1, NONCE_WAIT_MS, &nm, false, NULL);
+    }
+    if (!got) return false;
 
-        lr_msg_t c = { .type = LR_CMD, .rid = RID, .gate = gate, .cmd = cmd };
-        memcpy(c.nonce, nm.nonce, LR_NONCE_LEN);
-        uint8_t pkt[LR_MAX_PKT];
-        size_t len = lr_encode(&c, KEY, pkt);
-        for (int t = 0; t < MAX_TRIES; t++) {           /* identical bytes each time */
-            radio_send(pkt, len);
-            if (wait_msg(LR_REPLY, nm.nonce, -1, ACK_WAIT_MS, reply)) return true;
-        }
+    lr_msg_t c = { .type = LR_CMD, .rid = RID, .gate = gate, .cmd = cmd };
+    memcpy(c.nonce, nm.nonce, LR_NONCE_LEN);
+    uint8_t pkt[LR_MAX_PKT];
+    size_t len = lr_encode(&c, KEY, pkt);
+    for (int t = 0; t < MAX_TRIES; t++) {
+        radio_send(pkt, len);
+        if (wait_msg(LR_REPLY, nm.nonce, -1, ACK_WAIT_MS, reply, false, NULL)) return true;
     }
     return false;
 }
 
-static int run(lr_gate_t gate, lr_cmd_t cmd, bool hello_sent)
+static int run(lr_gate_t gate, lr_cmd_t cmd)
 {
-    lr_msg_t r;
-    if (!exchange(gate, cmd, hello_sent, &r)) return RM_NO_REPLY;
-    if (r.stage == LR_STAGE_FINAL || r.result != LR_RES_MOVING) return r.result;
+    for (;;) {
+        lr_msg_t r;
+        if (!exchange(gate, cmd, &r)) return RM_NO_REPLY;
+        if (r.stage == LR_STAGE_FINAL || r.result != LR_RES_MOVING) return r.result;
 
-    led_play(rm_led_for(LR_RES_MOVING));
-    /* ponytail: CPU stays awake (~30 mA) for up to 45 s while waiting; auto light
-     * sleep with DIO1 wake would cut that, add it if battery life falls short. */
-    lr_msg_t f;
-    if (!wait_msg(LR_REPLY, r.nonce, LR_STAGE_FINAL, FINAL_WAIT_MS, &f)) return RM_NO_REPLY;
-    return f.result;
+        led_play(rm_led_for(LR_RES_MOVING));
+        /* ponytail: CPU stays awake (~30 mA) for up to 45 s while waiting; auto light
+         * sleep with DIO1 wake would cut that, add it if battery life falls short. */
+        lr_msg_t f;
+        int press = -1;
+        if (wait_msg(LR_REPLY, r.nonce, LR_STAGE_FINAL, FINAL_WAIT_MS, &f, true, &press)) return f.result;
+        if (press < 0) return RM_NO_REPLY;
+        /* a new press while the gate moves: the relay turns the opposite button into STOP */
+        cmd = press == PIN_BTN_OPEN ? LR_CMD_OPEN : LR_CMD_CLOSE;
+        ESP_LOGI(TAG, "new press while moving: cmd %d", cmd);
+    }
 }
 
 void remote_main(void)
 {
-    led_init();
+    radio_pins_release();
+    buttons_init();
     uint64_t woke = esp_sleep_get_ext1_wakeup_status();
     bool by_button = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT1;
-    buttons_init();
+    bool open_btn = (woke & (1ULL << PIN_BTN_OPEN)) != 0;
 
-    if (!by_button) {                                   /* power-on / reset / flash */
+    /* count OPEN presses first thing after wake: the double-click is happening now */
+    int presses = 1;
+    if (by_button && open_btn) {
+        bool s[DOUBLE_CLICK_MS / SAMPLE_MS];
+        for (size_t i = 0; i < sizeof s; i++) {
+            s[i] = pressed(PIN_BTN_OPEN);
+            vTaskDelay(pdMS_TO_TICKS(SAMPLE_MS));
+        }
+        presses = rm_count_presses(s, sizeof s, 3);
+    }
+    led_init();
+
+    if (!by_button) {                                   /* power-on, reset, flash, stuck-button timer */
         ESP_LOGI(TAG, "remote %d ready", RID);
-        led_play(rm_led_for(LR_RES_MOVING));
+        if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TIMER) led_play(rm_led_for(LR_RES_MOVING));
         go_to_sleep();
     }
 
@@ -182,31 +242,11 @@ void remote_main(void)
         }
     }
 
-    bool open_btn = (woke & (1ULL << PIN_BTN_OPEN)) != 0;
-    lr_cmd_t cmd = open_btn ? LR_CMD_OPEN : LR_CMD_CLOSE;
-
-    if (!radio_init()) {
-        led_play(rm_led_for(RM_NO_REPLY));
-        go_to_sleep();
-    }
-
-    /* HELLO first, so the nonce round trip overlaps the double-click window */
-    uint8_t hello[LR_MAX_PKT];
-    lr_msg_t h = { .type = LR_HELLO, .rid = RID };
-    radio_send(hello, lr_encode(&h, KEY, hello));
-
-    if (open_btn) {
-        bool s[DOUBLE_CLICK_MS / SAMPLE_MS];
-        for (size_t i = 0; i < sizeof s; i++) {
-            s[i] = pressed(PIN_BTN_OPEN);
-            vTaskDelay(pdMS_TO_TICKS(SAMPLE_MS));
-        }
-        if (rm_count_presses(s, sizeof s, 3) >= 2) cmd = LR_CMD_PARTIAL;
-    }
+    lr_cmd_t cmd = !open_btn ? LR_CMD_CLOSE : presses >= 2 ? LR_CMD_PARTIAL : LR_CMD_OPEN;
     lr_gate_t gate = read_gate();
     ESP_LOGI(TAG, "gate %s cmd %d", gate == LR_GATE_FRONT ? "front" : "back", cmd);
 
-    int outcome = run(gate, cmd, true);
+    int outcome = radio_init() ? run(gate, cmd) : RM_NO_REPLY;
     led_play(rm_led_for(outcome));
     if (batt == RM_BATT_LOW_STATE) led_play(rm_led_for(RM_BATT_LOW));
     go_to_sleep();
