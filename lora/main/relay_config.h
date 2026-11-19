@@ -1,11 +1,13 @@
 /*
  * relay_config.h — relay settings and per-remote records, kept in NVS.
  * First boot (or a missing key) takes values from secrets.h; after that the
- * stored values win. cfg_reset() goes back to secrets.h (records are kept).
+ * stored values win. cfg_reset() puts Wi-Fi, gates and TX power back to secrets.h;
+ * remote keys, enable flags and records are kept (revocation stays revoked).
  */
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "proto.h"
 
@@ -37,5 +39,9 @@ void rec_cmd(int rid, uint8_t gate, uint8_t cmd);
 void rec_result(int rid, uint8_t result);   /* also persists the record */
 void rec_get(int rid, remote_rec_t *out);
 
-/* GET /status from a gate with the current settings (relay_main.c). true on HTTP 200. */
-bool relay_gate_test(int gate, char *body, size_t cap);
+const char *cfg_page_pass(void);         /* RELAY_PAGE_PASS from secrets.h (static) */
+
+/* relay_main.c */
+bool relay_gate_test(int gate, char *body, size_t cap);   /* GET /status; true on HTTP 200 */
+bool relay_wifi_connected(void);
+bool relay_ap_active(void);

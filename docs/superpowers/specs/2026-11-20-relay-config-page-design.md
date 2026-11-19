@@ -134,6 +134,8 @@ command. The revoke instructions in `secrets.example.h` and `docs/LORA_REMOTE.md
 change to "use the page" (or reset + reflash).
 
 Remote records (last used, battery, signal) are not settings: reset keeps them.
+Remote keys and enable flags are also kept by reset (security review): a remote
+revoked on the page must not come back because its old key is still in `secrets.h`.
 
 ### Access
 

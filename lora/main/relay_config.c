@@ -19,8 +19,10 @@ static nvs_handle_t s_nvs;
 static relay_cfg_t s_cfg;
 static remote_rec_t s_rec[2];
 
-static const char *const K_SETTINGS[] = { "ssid", "pass", "gip0", "gip1", "gkey0", "gkey1",
-                                          "rkey0", "rkey1", "ren0", "ren1", "txdbm" };
+/* Reset clears these. Remote keys and enable flags are deliberately NOT reset: a
+ * remote revoked on the page (lost) must stay revoked, even though its old key is
+ * still in secrets.h. */
+static const char *const K_SETTINGS[] = { "ssid", "pass", "gip0", "gip1", "gkey0", "gkey1", "txdbm" };
 
 static void load_str(const char *key, char *out, size_t cap, const char *def)
 {
@@ -169,4 +171,9 @@ void rec_get(int rid, remote_rec_t *out)
     xSemaphoreTake(s_mx, portMAX_DELAY);
     *out = s_rec[rid - 1];
     xSemaphoreGive(s_mx);
+}
+
+const char *cfg_page_pass(void)
+{
+    return RELAY_PAGE_PASS;
 }

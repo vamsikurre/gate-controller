@@ -25,8 +25,8 @@ static const char *const GATE_KEY[2] = {
 
 /* Both roles: one key per remote, index = remote id - 1. A remote only uses its own;
  * the relay holds all. These are first-boot defaults: once the relay has run, its web page
- * wins. To revoke a lost remote use the page (Disable or New key), or `config reset` on the
- * relay console and reflash. */
+ * wins. To revoke a lost remote use the page (Disable or New key). `config reset` does not
+ * touch remote keys or enable flags, so a revoked remote stays revoked. */
 static const uint8_t REMOTE_KEYS[2][LR_KEY_LEN] = {
     { 0 },
     { 0 },

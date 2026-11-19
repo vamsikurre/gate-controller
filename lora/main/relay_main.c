@@ -12,12 +12,15 @@
  * testing the gate side against lora/tools/mock_gate.py without a remote.
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "esp_console.h"
 #include "esp_event.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_netif_sntp.h"
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "esp_system.h"
@@ -274,12 +277,77 @@ static void radio_task(void *arg)
 
 /* ------------------------------------------------------------------ Wi-Fi + console */
 
+/* House Wi-Fi with a fallback hotspot: no IP for 60 s -> also run AP "LoRa-Relay"
+ * (password = page password) so the page can fix the Wi-Fi settings. While the AP
+ * is up the STA retries only every 30 s: a connect attempt scans channels and would
+ * keep dropping phones on the AP. */
+#define AP_SSID        "LoRa-Relay"
+#define FALLBACK_US    (60LL * 1000 * 1000)
+#define AP_RETRY_US    (30LL * 1000 * 1000)
+
+static volatile bool s_connected, s_ap_on;
+static bool s_sntp_started;
+static esp_timer_handle_t s_fallback_timer, s_retry_timer;
+
+bool relay_wifi_connected(void) { return s_connected; }
+bool relay_ap_active(void) { return s_ap_on; }
+
+static void ap_on(void)
+{
+    if (s_ap_on) return;
+    wifi_config_t ap = {0};
+    strcpy((char *)ap.ap.ssid, AP_SSID);
+    ap.ap.ssid_len = strlen(AP_SSID);
+    strncpy((char *)ap.ap.password, cfg_page_pass(), sizeof ap.ap.password - 1);
+    ap.ap.authmode = WIFI_AUTH_WPA2_PSK;
+    ap.ap.max_connection = 2;
+    ap.ap.channel = 1;
+    esp_wifi_set_mode(WIFI_MODE_APSTA);
+    esp_wifi_set_config(WIFI_IF_AP, &ap);
+    s_ap_on = true;
+    esp_timer_start_periodic(s_retry_timer, AP_RETRY_US);
+    ESP_LOGW(TAG, "no Wi-Fi: hotspot %s up, page at http://192.168.4.1/", AP_SSID);
+}
+
+static void ap_off(void)
+{
+    if (!s_ap_on) return;
+    esp_timer_stop(s_retry_timer);
+    esp_wifi_set_mode(WIFI_MODE_STA);
+    s_ap_on = false;
+    ESP_LOGI(TAG, "Wi-Fi back: hotspot off");
+}
+
+static void fallback_cb(void *arg)
+{
+    if (!s_connected) ap_on();
+}
+
+static void retry_cb(void *arg)
+{
+    if (!s_connected) esp_wifi_connect();
+}
+
 static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
-    if (base == WIFI_EVENT && (id == WIFI_EVENT_STA_START || id == WIFI_EVENT_STA_DISCONNECTED)) {
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
         esp_wifi_connect();
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        s_connected = false;
+        if (!s_ap_on) {
+            esp_wifi_connect();
+            if (!esp_timer_is_active(s_fallback_timer)) esp_timer_start_once(s_fallback_timer, FALLBACK_US);
+        }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ESP_LOGI(TAG, "Wi-Fi up: " IPSTR, IP2STR(&((ip_event_got_ip_t *)data)->ip_info.ip));
+        s_connected = true;
+        esp_timer_stop(s_fallback_timer);
+        ap_off();
+        if (!s_sntp_started) {
+            esp_sntp_config_t sc = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+            esp_netif_sntp_init(&sc);
+            s_sntp_started = true;
+        }
     }
 }
 
@@ -288,10 +356,16 @@ static void wifi_start(void)
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     esp_netif_create_default_wifi_sta();
+    esp_netif_create_default_wifi_ap();
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&init));
     esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, NULL);
     esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event, NULL);
+    const esp_timer_create_args_t fa = { .callback = fallback_cb, .name = "wifi_fallback" };
+    const esp_timer_create_args_t ra = { .callback = retry_cb, .name = "wifi_retry" };
+    esp_timer_create(&fa, &s_fallback_timer);
+    esp_timer_create(&ra, &s_retry_timer);
+
     relay_cfg_t c;
     cfg_get(&c);
     wifi_config_t wc = {0};
@@ -301,6 +375,10 @@ static void wifi_start(void)
     esp_wifi_set_config(WIFI_IF_STA, &wc);
     esp_wifi_set_ps(WIFI_PS_NONE);       /* mains powered: keep HTTP latency low */
     ESP_ERROR_CHECK(esp_wifi_start());
+    esp_timer_start_once(s_fallback_timer, FALLBACK_US);
+
+    setenv("TZ", "IST-5:30", 1);
+    tzset();
 }
 
 static int console_req(int argc, char **argv)
