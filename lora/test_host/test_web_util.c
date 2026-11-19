@@ -1,0 +1,114 @@
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "web_util.h"
+
+static void test_auth_ok(void)
+{
+    assert(wu_auth_ok("Basic YWRtaW46c2VjcmV0MTIz", "secret123"));          /* admin:secret123 */
+    assert(!wu_auth_ok("Basic YWRtaW46c2VjcmV0MTIz", "secret124"));
+    assert(wu_auth_ok("Basic eDphOmI=", "a:b"));                            /* x:a:b */
+}
+
+static void test_auth_malformed(void)
+{
+    assert(!wu_auth_ok(NULL, "secret123"));
+    assert(!wu_auth_ok("", "secret123"));
+    assert(!wu_auth_ok("Bearer YWRtaW46c2VjcmV0MTIz", "secret123"));
+    assert(!wu_auth_ok("Basic", "secret123"));
+    assert(!wu_auth_ok("Basic !!!", "secret123"));
+    assert(!wu_auth_ok("Basic YWRtaW4=", "admin"));                         /* "admin", no colon */
+}
+
+static void test_url_decode_and_overflow(void)
+{
+    char v[16];
+    assert(wu_form_get("ssid=My%20Home+Net&x=1", "ssid", v, sizeof v) && strcmp(v, "My Home Net") == 0);
+    assert(wu_form_get("ssid=My%20Home+Net&x=1", "x", v, sizeof v) && strcmp(v, "1") == 0);
+    assert(!wu_form_get("ssid=a", "pass", v, sizeof v));
+    assert(!wu_form_get("ssid=0123456789abcdef", "ssid", v, sizeof v));     /* 16 chars, cap 16 */
+    assert(!wu_form_get("ssid=a%zzb", "ssid", v, sizeof v));
+    assert(!wu_form_get("xssid=a", "ssid", v, sizeof v));                   /* whole-key match */
+    assert(wu_form_get("pass=&ssid=a", "pass", v, sizeof v) && v[0] == '\0');
+}
+
+static void test_validators(void)
+{
+    assert(wu_valid_ip("192.168.2.13"));
+    assert(wu_valid_ip("192.168.2.13:8080"));
+    assert(!wu_valid_ip("256.1.1.1"));
+    assert(!wu_valid_ip("1.2.3"));
+    assert(!wu_valid_ip("1.2.3.4:0"));
+    assert(!wu_valid_ip("1.2.3.4:"));
+    assert(!wu_valid_ip("1.2.3.4:65536"));
+    assert(!wu_valid_ip("1.2.3.4 "));
+    assert(wu_valid_link_key("0123456789abcdefABCDEF0123456789"));
+    assert(!wu_valid_link_key("0123456789abcdef0123456789abcde"));
+    assert(!wu_valid_link_key("0123456789abcdef0123456789abcdeg"));
+    assert(!wu_valid_ssid(""));
+    assert(wu_valid_ssid("12345678901234567890123456789012"));
+    assert(!wu_valid_ssid("123456789012345678901234567890123"));
+    assert(wu_valid_wifi_pass(""));
+    assert(!wu_valid_wifi_pass("1234567"));
+    assert(wu_valid_wifi_pass("123456789012345678901234567890123456789012345678901234567890123"));
+    assert(!wu_valid_wifi_pass("1234567890123456789012345678901234567890123456789012345678901234"));
+    assert(!wu_valid_power(1) && wu_valid_power(2) && wu_valid_power(22) && !wu_valid_power(23));
+}
+
+static void test_parse_key_rejects(void)
+{
+    uint8_t k[16];
+    assert(wu_parse_key("00112233445566778899aabbccddeeff", k) && k[0] == 0x00 && k[15] == 0xff);
+    assert(wu_parse_key("00112233445566778899AABBCCDDEEFF", k) && k[10] == 0xaa);
+    assert(!wu_parse_key("0x00112233445566778899aabbccddee", k));
+    assert(!wu_parse_key("00 112233445566778899aabbccddeef", k));
+    assert(!wu_parse_key("00,112233445566778899aabbccddeef", k));
+    assert(!wu_parse_key("00112233445566778899aabbccddeef", k));
+    assert(!wu_parse_key("00112233445566778899aabbccddeeff0", k));
+}
+
+static void test_key_formats(void)
+{
+    const uint8_t k[16] = { 0x00, 0x1a, 0xff, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 0x0f };
+    char hex[33], arr[120];
+    wu_key_hex(k, hex);
+    assert(strcmp(hex, "001aff030405060708090a0b0c0d0e0f") == 0);
+    wu_key_c_array(k, arr, sizeof arr);
+    assert(strcmp(arr, "{ 0x00, 0x1a, 0xff, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f }") == 0);
+}
+
+static void test_html_escape(void)
+{
+    char out[64];
+    size_t n = wu_html_escape("<script>\"a\"&'b'", out, sizeof out);
+    assert(strcmp(out, "&lt;script&gt;&quot;a&quot;&amp;&#39;b&#39;") == 0);
+    assert(n == strlen(out));
+    char small[6];
+    n = wu_html_escape("<<<", small, sizeof small);
+    assert(n == 12 && strlen(small) <= 5);
+}
+
+static void test_ago_edges(void)
+{
+    char b[32];
+    wu_ago(1000, 900, b, sizeof b);   assert(strcmp(b, "just now") == 0);
+    wu_ago(1000, 1059, b, sizeof b);  assert(strcmp(b, "just now") == 0);
+    wu_ago(1000, 1300, b, sizeof b);  assert(strcmp(b, "5 min ago") == 0);
+    wu_ago(0, 3 * 3600, b, sizeof b); assert(strcmp(b, "3 h ago") == 0);
+    wu_ago(0, 2 * 86400, b, sizeof b); assert(strcmp(b, "2 days ago") == 0);
+    wu_ago(0, 86400, b, sizeof b);    assert(strcmp(b, "1 day ago") == 0);
+}
+
+int main(void)
+{
+    test_auth_ok();
+    test_auth_malformed();
+    test_url_decode_and_overflow();
+    test_validators();
+    test_parse_key_rejects();
+    test_key_formats();
+    test_html_escape();
+    test_ago_edges();
+    puts("test_web_util OK");
+    return 0;
+}

@@ -4,7 +4,7 @@
 set -e
 cd "$(dirname "$0")"
 SRCS=""
-for f in ../main/proto.c ../main/relay_logic.c ../main/remote_logic.c; do
+for f in ../main/proto.c ../main/relay_logic.c ../main/remote_logic.c ../main/web_util.c; do
     [ -f "$f" ] && SRCS="$SRCS $f"
 done
 for t in test_*.c; do
