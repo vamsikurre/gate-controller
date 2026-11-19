@@ -1,0 +1,63 @@
+#include <string.h>
+#include "proto.h"
+
+/* Bytes before the MAC, per type; 0 = unknown type. */
+static size_t body_len(uint8_t type)
+{
+    switch (type) {
+    case LR_HELLO: return 2;
+    case LR_NONCE: return 2 + LR_NONCE_LEN;
+    case LR_CMD:   return 4 + LR_NONCE_LEN;
+    case LR_REPLY: return 4 + LR_NONCE_LEN;
+    default:       return 0;
+    }
+}
+
+size_t lr_encode(const lr_msg_t *m, const uint8_t key[LR_KEY_LEN], uint8_t out[LR_MAX_PKT])
+{
+    size_t n = 0;
+    out[n++] = m->type;
+    out[n++] = m->rid;
+    if (m->type == LR_CMD)   { out[n++] = m->gate;  out[n++] = m->cmd; }
+    if (m->type == LR_REPLY) { out[n++] = m->stage; out[n++] = m->result; }
+    if (m->type != LR_HELLO) { memcpy(out + n, m->nonce, LR_NONCE_LEN); n += LR_NONCE_LEN; }
+
+    uint8_t mac[32];
+    lr_hmac_sha256(key, LR_KEY_LEN, out, n, mac);
+    memcpy(out + n, mac, LR_MAC_LEN);
+    return n + LR_MAC_LEN;
+}
+
+lr_err_t lr_decode(const uint8_t *buf, size_t len, const uint8_t key[LR_KEY_LEN], lr_msg_t *out)
+{
+    if (len < 1) return LR_BAD_LEN;
+    size_t body = body_len(buf[0]);
+    if (body == 0) return LR_BAD_TYPE;
+    if (len != body + LR_MAC_LEN) return LR_BAD_LEN;
+
+    uint8_t mac[32], diff = 0;
+    lr_hmac_sha256(key, LR_KEY_LEN, buf, body, mac);
+    for (size_t i = 0; i < LR_MAC_LEN; i++) diff |= (uint8_t)(mac[i] ^ buf[body + i]);
+    if (diff) return LR_BAD_MAC;
+
+    lr_msg_t m = { .type = buf[0], .rid = buf[1] };
+    size_t n = 2;
+    if (m.type == LR_CMD) {
+        m.gate = buf[n++];
+        m.cmd = buf[n++];
+        if (m.gate > LR_GATE_BACK || m.cmd > LR_CMD_PARTIAL) return LR_BAD_FIELD;
+    }
+    if (m.type == LR_REPLY) {
+        m.stage = buf[n++];
+        m.result = buf[n++];
+        if (m.stage > LR_STAGE_FINAL || m.result < LR_RES_MOVING || m.result > LR_RES_FAULT) return LR_BAD_FIELD;
+    }
+    if (m.type != LR_HELLO) memcpy(m.nonce, buf + n, LR_NONCE_LEN);
+    *out = m;
+    return LR_OK;
+}
+
+int lr_peek_rid(const uint8_t *buf, size_t len)
+{
+    return len < 2 ? -1 : buf[1];
+}

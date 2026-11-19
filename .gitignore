@@ -16,3 +16,11 @@ Thumbs.db
 # Host unit-test binaries
 firmware/test_host/*.exe
 lora/test_host/*.exe
+
+# LoRa remote project
+lora/build*/
+lora/sdkconfig
+lora/sdkconfig.old
+lora/managed_components/
+lora/dependencies.lock
+lora/main/secrets.h

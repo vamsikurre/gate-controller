@@ -1,0 +1,18 @@
+menu "LoRa gate remote"
+
+choice LORA_ROLE
+    prompt "Role of this board"
+    default LORA_ROLE_REMOTE
+config LORA_ROLE_REMOTE
+    bool "Handheld remote"
+config LORA_ROLE_RELAY
+    bool "Relay near the gates"
+endchoice
+
+config LORA_REMOTE_ID
+    int "Remote id (1 or 2): picks this remote's key in secrets.h"
+    range 1 2
+    default 1
+    depends on LORA_ROLE_REMOTE
+
+endmenu

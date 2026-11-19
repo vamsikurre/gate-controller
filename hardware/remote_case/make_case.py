@@ -1,0 +1,168 @@
+"""Stretch the Thingiverse XIAO case (../case2, thing:7192889) for the LoRa gate remote.
+
+Cuts both shells at a straight section, inserts SPACER mm, and puts the remote's
+controls in the new section:
+  lid:    2 button holes (OPEN, CLOSE) + LED window
+  bottom:  floor vents sealed (pattern kept as a shallow recess, extended over the
+           old pin-header slits)
+  bottom: 2 pillars the tactile switches sit on, slide-switch slot in the side wall
+Also writes button_cap.stl (print 2): a flanged plunger that rides in the lid hole.
+
+Run:  pip install trimesh manifold3d shapely mapbox_earcut numpy
+      python make_case.py
+Measure your real parts with calipers and edit the numbers below, then re-run.
+"""
+import numpy as np, trimesh, manifold3d as mf
+from shapely.geometry import Polygon
+from shapely.ops import unary_union
+from pathlib import Path
+
+HERE = Path(__file__).parent
+SRC = HERE.parent / "case2"
+BOTTOM = SRC / "seeed-xiao-esp32-s3-micro-case-with-battery-bottomV7_repaired.stl"
+LID = SRC / "seeed-xiao-esp32-s3-micro-case-with-battery-topV7_repaired.stl"
+
+# ---- tunables (mm) -----------------------------------------------------------
+CUT_X = 22.5          # straight section of both shells (checked: constant 21..24)
+SPACER = 20.0         # added length
+BTN_X = 5.5           # button row, measured from CUT_X
+BTN_DY = 5.0          # buttons at centre +/- this (flange must clear lid lips at ~+/-9.4)
+LED_X = 14.0          # LED window, from CUT_X
+SW_X = 14.0           # slide switch slot centre, from CUT_X
+# parts -- ASSUMED from common listings; measure and fix:
+SWITCH_H = 5.0        # tactile switch height incl. actuator (6x6x5, Robu SKU 618182)
+CAP_HOLE = 6.4        # lid hole for the cap stem
+CAP_STEM = 6.0        # cap stem diameter (key-fob size)
+CAP_FLANGE = 7.5      # cap flange diameter (keeps it captive)
+CAP_FLANGE_T = 1.0
+CAP_PROUD = 1.2       # how far the cap sticks out above the lid
+LED_HOLE = 3.0        # LED window (fill with hot glue = diffuser)
+SLOT_L, SLOT_H = 4.5, 2.2   # slide switch slot (lever 1.5 + 2 travel + clearance)
+SLOT_Z = 0.0
+PILLAR = 7.0          # square pillar under each switch
+# Floor vent pattern: sealed against moisture, kept as a RECESS_D deep decorative
+# pattern on the outside, and extended over the old pin-header slits (no headers on
+# the remote's XIAO, wires are soldered to the pads).
+FLOOR_BOTTOM = -8.726                            # measured: outer floor face
+RECESS_D = 0.6                                   # 3 layers at 0.2 mm
+SEAL = (-8.0, 12.6, 24.5, 44.0)                  # x0,x1,y0,y1 of the region sealed from inside
+SLITS = [(-7.9, 12.0, 24.7, 28.4), (-7.9, 12.0, 40.0, 43.7)]
+SLOT_LEN, SLOT_W = 3.2, 1.2                      # measured from the source vents
+EVEN_X = [-6.16, -1.96, 2.27, 6.58, 10.77]       # rows at y 29.97, 34.21, 38.45
+ODD_X = [-4.03, 0.21, 4.41, 8.65]                # rows at y 32.09, 36.33
+NEW_ROWS = [(25.73, EVEN_X), (27.85, ODD_X), (40.57, ODD_X), (42.69, EVEN_X)]  # pitch 2.12
+
+# geometry of the source (from section at CUT_X): tub floor top z=-6.7, lid
+# plate underside z=11 (sits on tub rim), lid plate top z=13, outer wall y=45.628 (measured)
+FLOOR_Z, LID_UNDER, LID_TOP, WALL_Y = -6.7, 11.0, 13.0, 45.628
+# original small side-wall opening near the antenna end (x 20.4..24.1, z -5.7..-4.0),
+# not used by the remote; the cut at CUT_X runs through it, so fill it
+SIDE_HOLE = (20.2, 24.3, -5.9, -3.8)
+BOT_CY, LID_CY = 34.2, -0.95          # shell centrelines in their own frames
+
+
+def to_mf(t):
+    return mf.Manifold(mf.Mesh(vert_properties=np.asarray(t.vertices, np.float32),
+                               tri_verts=np.asarray(t.faces, np.uint32)))
+
+
+def to_tm(m):
+    g = m.to_mesh()
+    return trimesh.Trimesh(g.vert_properties[:, :3], g.tri_verts, process=False)
+
+
+def section_profile(mesh, fill=None):
+    """Closed (y,z) profile of the shell at CUT_X, optional extra region unioned in."""
+    s = mesh.section(plane_origin=[CUT_X, 0, 0], plane_normal=[1, 0, 0])
+    polys = [Polygon(p[:, 1:3]).buffer(0) for p in s.discrete]
+    out = unary_union(polys + ([fill] if fill is not None else []))
+    return max(out.geoms, key=lambda g: g.area) if out.geom_type == "MultiPolygon" else out
+
+
+def spacer(profile):
+    """Extrude the (y,z) profile along +x from CUT_X, overlapping the halves by 0.05."""
+    t = trimesh.creation.extrude_polygon(profile, SPACER + 0.1)   # along local z
+    # local (u=y, v=z, w=x) -> world
+    M = np.array([[0, 0, 1, CUT_X - 0.05], [1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 0, 1]])
+    t.apply_transform(M)
+    if t.volume < 0:
+        t.invert()
+    return to_mf(t)
+
+
+def halves(mesh):
+    near = trimesh.intersections.slice_mesh_plane(mesh, [-1, 0, 0], [CUT_X, 0, 0], cap=True)
+    far = trimesh.intersections.slice_mesh_plane(mesh, [1, 0, 0], [CUT_X, 0, 0], cap=True)
+    far.apply_translation([SPACER, 0, 0])
+    return near, far
+
+
+def cyl(d, z0, z1, x, y):
+    return mf.Manifold.cylinder(z1 - z0, d / 2, d / 2, 48).translate([x, y, z0])
+
+
+def cube(x0, y0, z0, x1, y1, z1):
+    return mf.Manifold.cube([x1 - x0, y1 - y0, z1 - z0]).translate([x0, y0, z0])
+
+
+def stadium(cx, cy, z0, z1):
+    r = SLOT_W / 2
+    d = (SLOT_LEN - SLOT_W) / 2
+    cs = mf.CrossSection.batch_hull([mf.CrossSection.circle(r, 32).translate([cx - d, cy]),
+                                     mf.CrossSection.circle(r, 32).translate([cx + d, cy])])
+    return cs.extrude(z1 - z0).translate([0, 0, z0])
+
+
+def build():
+    bot, lid = trimesh.load(BOTTOM), trimesh.load(LID)
+
+    # floor: seal every vent from inside, keep/extend the pattern as an outside recess.
+    # Real booleans on the source tub (it is a clean manifold) so recesses near the old
+    # slit edges are not clipped by the original floor.
+    z_seal = FLOOR_BOTTOM + RECESS_D
+    tub = to_mf(bot) + cube(SEAL[0], SEAL[2], z_seal, SEAL[1], SEAL[3], FLOOR_Z)
+    for x0, x1, y0, y1 in SLITS:
+        tub += cube(x0, y0, FLOOR_BOTTOM, x1, y1, z_seal + 0.01)
+    for y, xs in NEW_ROWS:
+        for x in xs:
+            tub -= stadium(x, y, FLOOR_BOTTOM - 0.1, z_seal)
+    x0, x1, z0, z1 = SIDE_HOLE
+    tub += cube(x0, WALL_Y - 1.2, z0, x1, WALL_Y, z1)
+    bot = to_tm(tub)
+
+    prof = section_profile(bot)
+    sp = spacer(prof)
+    pillar_top = LID_UNDER - CAP_FLANGE_T - SWITCH_H - 0.2
+    for dy in (-BTN_DY, BTN_DY):
+        x, y = CUT_X + BTN_X, BOT_CY + dy
+        sp += cube(x - PILLAR / 2, y - PILLAR / 2, FLOOR_Z - 0.1, x + PILLAR / 2, y + PILLAR / 2, pillar_top)
+    sx = CUT_X + SW_X
+    sp -= cube(sx - SLOT_L / 2, WALL_Y - 2, SLOT_Z - SLOT_H / 2, sx + SLOT_L / 2, WALL_Y + 1, SLOT_Z + SLOT_H / 2)
+    near, far = halves(bot)
+    bottom = trimesh.util.concatenate([near, to_tm(sp), far])
+
+    # lid spacer: button holes + LED window through the plate
+    sp = spacer(section_profile(lid))
+    for dy in (-BTN_DY, BTN_DY):
+        sp -= cyl(CAP_HOLE, LID_UNDER - 3, LID_TOP + 1, CUT_X + BTN_X, LID_CY + dy)
+    sp -= cyl(LED_HOLE, LID_UNDER - 3, LID_TOP + 1, CUT_X + LED_X, LID_CY)
+    near, far = halves(lid)
+    lid_out = trimesh.util.concatenate([near, to_tm(sp), far])
+
+    # button cap: flange inside, stem through the plate, CAP_PROUD above
+    stem_len = (LID_TOP - LID_UNDER) + CAP_PROUD
+    cap = cyl(CAP_FLANGE, 0, CAP_FLANGE_T, 0, 0) + cyl(CAP_STEM, CAP_FLANGE_T - 0.01, CAP_FLANGE_T + stem_len, 0, 0)
+
+    bottom.export(HERE / "remote_bottom.stl")
+    lid_out.export(HERE / "remote_lid.stl")
+    to_tm(cap).export(HERE / "button_cap.stl")
+    return bottom, lid_out, pillar_top
+
+
+if __name__ == "__main__":
+    b, l, pt = build()
+    # self-check: grew by SPACER, pillar leaves room for the switch + flange
+    src_len = np.ptp(trimesh.load(BOTTOM).bounds[:, 0])
+    assert abs(np.ptp(b.bounds[:, 0]) - (src_len + SPACER)) < 0.2, b.bounds
+    assert abs(pt + CAP_FLANGE_T + SWITCH_H + 0.2 - LID_UNDER) < 1e-6
+    print("bottom", np.round(b.extents, 1), "lid", np.round(l.extents, 1), "pillar top z", round(pt, 2))
