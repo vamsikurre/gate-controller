@@ -123,7 +123,7 @@ def selftest():
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8080)
-    ap.add_argument("--key", default="test")
+    ap.add_argument("--key", default="0123456789abcdef0123456789abcdef")
     ap.add_argument("--start", choices=("open", "closed", "partial"), default="closed")
     ap.add_argument("--travel", type=float, default=8.0)
     ap.add_argument("--fail-move", action="store_true")

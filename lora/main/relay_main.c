@@ -314,8 +314,16 @@ static void ap_on(void)
     ap.ap.authmode = WIFI_AUTH_WPA2_PSK;
     ap.ap.max_connection = 2;
     ap.ap.channel = 1;
-    esp_wifi_set_mode(WIFI_MODE_APSTA);
-    esp_wifi_set_config(WIFI_IF_AP, &ap);
+    size_t pl = strlen(cfg_page_pass());
+    if (pl < 8 || pl > 63) {
+        ESP_LOGE(TAG, "RELAY_PAGE_PASS must be 8-63 chars: no hotspot (it would be open)");
+        return;
+    }
+    if (esp_wifi_set_mode(WIFI_MODE_APSTA) != ESP_OK || esp_wifi_set_config(WIFI_IF_AP, &ap) != ESP_OK) {
+        ESP_LOGE(TAG, "hotspot setup failed");
+        esp_wifi_set_mode(WIFI_MODE_STA);
+        return;
+    }
     s_ap_on = true;
     esp_timer_start_periodic(s_retry_timer, AP_RETRY_US);
     ESP_LOGW(TAG, "no Wi-Fi: hotspot %s up, page at http://192.168.4.1/", AP_SSID);

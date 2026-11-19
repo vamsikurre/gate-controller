@@ -19,10 +19,10 @@ Never power a board without its antenna on the SMA pigtail.
 | D1 | 2 | CLOSE button → GND |
 | D2 | 3 | Slide switch middle pin; one outer pin → GND (GND side = **front** gate) |
 | D3 | 4 | Battery divider midpoint: BAT+ → 220 kΩ → D3 → 220 kΩ → GND |
-| D4 | 5 | LED red via 150 Ω |
-| D5 | 6 | LED green via 47 Ω |
-| D6 | 43 | LED blue via 47 Ω (flickers once at boot: harmless) |
-| GND | — | LED cathodes (5050: tie the three cathode pads together) |
+| D4 | 5 | LED red via 150 Ω (~8 mA) |
+| D5 | 6 | LED green via 220 Ω (~2-3 mA: green is 2-4x brighter than blue) |
+| D6 | 43 | LED blue via 47 Ω (~10 mA; flickers once at boot: harmless) |
+| GND | — | LED cathodes: the 61-238 has 6 separate pads (anode + cathode per colour); tie the three cathodes to GND. Pad map: datasheet page 2 drawing, chamfered corner = pin 1 |
 | BAT+ / BAT− | — | Protected 702030 LiPo, red to + (check twice: reversed kills the board) |
 
 D7–D10 stay free: D8–D10 are the LoRa module's SPI bus. Don't solder pin headers;
@@ -89,10 +89,10 @@ range test below before settling on a spot.
 Bench test without the gates — run a fake gate on the PC:
 
 ```
-python lora/tools/mock_gate.py --port 8080 --key test   # --fail-move, --start open
+python lora/tools/mock_gate.py --port 8080 --key 0123456789abcdef0123456789abcdef   # --fail-move, --start open
 ```
 
-Point `GATE_IP` at `"<pc-ip>:8080"` and `GATE_KEY` at `"test"`, flash the relay, then
+Point `GATE_IP` at `"<pc-ip>:8080"` and `GATE_KEY` at that same 32-hex key, flash the relay, then
 in `idf.py monitor` type `req front open` (also `close`, `partial`, `back`). The log
 shows `/go`, the ACK and the FINAL the remotes would get.
 

@@ -54,8 +54,9 @@ static void out(httpd_req_t *req, const char *fmt, ...)
     char buf[640];
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(buf, sizeof buf, fmt, ap);
+    int n = vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
+    if (n >= (int)sizeof buf) ESP_LOGE(TAG, "page chunk truncated (%d bytes): %.40s", n, fmt);
     httpd_resp_sendstr_chunk(req, buf);
 }
 
@@ -137,8 +138,12 @@ static void page_start(httpd_req_t *req, const char *title)
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     no_framing(req);
+    char esc_title[64];
     out(req, "<!doctype html><html><head><meta charset=utf-8>"
-             "<meta name=viewport content='width=device-width,initial-scale=1'><title>%s</title><style>"
+             "<meta name=viewport content='width=device-width,initial-scale=1'><title>%s</title>",
+        esc(title, esc_title, sizeof esc_title));
+    /* constant head: sent as-is, never through out()'s buffer */
+    httpd_resp_sendstr_chunk(req, "<style>"
              "body{font-family:system-ui,sans-serif;margin:16px;max-width:760px;color:#222;background:#fafafa}"
              "h1{font-size:1.3em}h2{font-size:1.05em;margin-top:1.4em;border-bottom:1px solid #ccc}"
              ".card{background:#fff;border:1px solid #ddd;border-radius:8px;padding:10px;margin:8px 0}"
@@ -146,7 +151,7 @@ static void page_start(httpd_req_t *req, const char *title)
              ".msg{padding:8px;border-radius:6px;background:#e8f4e8}.err{background:#fbe3e3}"
              "input[type=text],input[type=password],input[type=number]{width:12em}"
              "form{display:inline-block;margin:4px 6px 4px 0}button{padding:4px 10px}"
-             "code{word-break:break-all}</style></head><body>", title);
+             "code{word-break:break-all}</style></head><body>");
 }
 
 static void hidden_token(httpd_req_t *req)
@@ -173,7 +178,7 @@ static void remote_card(httpd_req_t *req, int rid, const relay_cfg_t *c, time_t 
                 strncat(when, ago, sizeof when - strlen(when) - 1);
                 strncat(when, ")", sizeof when - strlen(when) - 1);
             }
-        } else if (r.last_uptime_s <= up) {
+        } else if (r.last_uptime_s >= 0 && r.last_uptime_s <= up) {
             wu_ago(r.last_uptime_s, up, ago, sizeof ago);
             snprintf(when, sizeof when, "%s (since boot)", ago);
         } else {
@@ -208,7 +213,8 @@ static void remote_card(httpd_req_t *req, int rid, const relay_cfg_t *c, time_t 
              "<input type=text name=k placeholder='32 hex chars' maxlength=32> <button>Set key</button></form>", rid);
 
     const rm_settings_t *w = &c->rset[rid - 1];
-    const char *state = w->ver == 0 ? "<span class=muted>not set: remote uses its defaults (20 dBm, 400 ms)</span>"
+    const char *state = w->ver == 0 ? (r.sver != 0 ? "<span class=muted>not set here; the remote holds earlier settings</span>"
+                                                    : "<span class=muted>not set: remote uses its defaults (20 dBm, 400 ms)</span>")
                       : r.sver == w->ver ? "<span class=ok>applied &#10003;</span>"
                       : "<span class=low>pending</span> <span class=muted>(applies after the remote's next press)</span>";
     out(req, "<br><form method=post action=/rset>");
@@ -326,10 +332,10 @@ static esp_err_t remote_post(httpd_req_t *req)
         page_start(req, "New key");
         out(req, "<h1>New key for remote %d</h1><div class=card><p class=low>This is the only time it is shown.</p>"
                  "<p>Remote %d no longer works until it is reflashed with this key. In <code>lora/main/secrets.h</code> "
-                 "replace slot %d of <code>REMOTE_KEYS</code> with:</p><p><code>%s</code></p>"
-                 "<p class=muted>Same key as hex (for Set key): <code>%s</code></p>"
-                 "<p><a href=/>Back to the relay page</a></p></div></body></html>",
-            rid, rid, rid - 1, arr, hex);
+                 "replace slot %d of <code>REMOTE_KEYS</code> with:</p>", rid, rid, rid - 1);
+        out(req, "<p><code>%s</code></p>", arr);
+        out(req, "<p class=muted>Same key as hex (for Set key): <code>%s</code></p>"
+                 "<p><a href=/>Back to the relay page</a></p></div></body></html>", hex);
         ESP_LOGW(TAG, "remote %d: new key issued", rid);
         return httpd_resp_sendstr_chunk(req, NULL);
     }
@@ -351,7 +357,9 @@ static esp_err_t rset_post(httpd_req_t *req)
     relay_cfg_t c;
     cfg_get(&c);
     rm_settings_t *w = &c.rset[rid - 1];
-    w->ver = w->ver >= 255 ? 1 : w->ver + 1;      /* new version: remote picks it up on its next press */
+    /* new version, picked up on the remote's next press. The first one is random so a remote
+     * still holding settings from before a relay wipe is unlikely to match it by chance. */
+    w->ver = w->ver == 0 ? (uint8_t)(1 + esp_random() % 255) : w->ver >= 255 ? 1 : w->ver + 1;
     w->tx_dbm = (int8_t)dbm;
     w->dclick_ms = (uint16_t)dc;
     bool ok = cfg_set(&c);

@@ -57,6 +57,7 @@ static void load(void)
         if (nvs_get_blob(s_nvs, k, &s_rec[i], &len) != ESP_OK || len != sizeof s_rec[i]) {
             memset(&s_rec[i], 0, sizeof s_rec[i]);
         }
+        s_rec[i].last_uptime_s = -1;   /* from a previous boot: its uptime means nothing now */
     }
     for (int i = 0; i < 2; i++) {
         snprintf(k, sizeof k, "rset%d", i);
@@ -86,22 +87,30 @@ void cfg_get(relay_cfg_t *out)
     xSemaphoreGive(s_mx);
 }
 
-static bool valid(const relay_cfg_t *c)
+/* Validate only what changes against `cur`: one bad value from secrets.h (e.g. a bench
+ * key) must not block every other save, such as disabling a lost remote. */
+static bool valid(const relay_cfg_t *c, const relay_cfg_t *cur)
 {
-    if (!wu_valid_ssid(c->wifi_ssid) || !wu_valid_wifi_pass(c->wifi_pass) || !wu_valid_power(c->tx_dbm)) {
-        return false;
-    }
+#define CHANGED(f) (memcmp(&c->f, &cur->f, sizeof c->f) != 0)
+    if (CHANGED(wifi_ssid) && !wu_valid_ssid(c->wifi_ssid)) return false;
+    if (CHANGED(wifi_pass) && !wu_valid_wifi_pass(c->wifi_pass)) return false;
+    if (CHANGED(tx_dbm) && !wu_valid_power(c->tx_dbm)) return false;
     for (int i = 0; i < 2; i++) {
-        if (!wu_valid_ip(c->gate_ip[i]) || !wu_valid_link_key(c->gate_key[i])) return false;
-        if (c->rset[i].ver != 0 && !rm_settings_valid(&c->rset[i])) return false;
+        if (CHANGED(gate_ip[i]) && !wu_valid_ip(c->gate_ip[i])) return false;
+        if (CHANGED(gate_key[i]) && !wu_valid_link_key(c->gate_key[i])) return false;
+        if (CHANGED(rset[i]) && c->rset[i].ver != 0 && !rm_settings_valid(&c->rset[i])) return false;
     }
     return true;
+#undef CHANGED
 }
 
 bool cfg_set(const relay_cfg_t *in)
 {
-    if (!valid(in)) return false;
     xSemaphoreTake(s_mx, portMAX_DELAY);
+    if (!valid(in, &s_cfg)) {
+        xSemaphoreGive(s_mx);
+        return false;
+    }
     nvs_set_str(s_nvs, "ssid", in->wifi_ssid);
     nvs_set_str(s_nvs, "pass", in->wifi_pass);
     char k[16];
