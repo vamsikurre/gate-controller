@@ -15,4 +15,11 @@ config LORA_REMOTE_ID
     default 1
     depends on LORA_ROLE_REMOTE
 
+config LORA_BENCH
+    bool "Bench link test instead of the real firmware"
+    default n
+    help
+        Relay prints and echoes every packet with RSSI; remote sends a counter
+        every 2 s and blinks green on each echo. For range testing only.
+
 endmenu

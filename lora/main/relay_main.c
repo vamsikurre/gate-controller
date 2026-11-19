@@ -1,0 +1,321 @@
+/*
+ * relay_main.c — LoRa relay near the gates.
+ *
+ * Radio task: answers HELLO with a fresh nonce, checks each CMD's nonce, hands
+ * fresh commands to that gate's task, and transmits whatever the gate tasks
+ * queue. Gate tasks (one per gate): read /status, decide (rl_decide), call /go,
+ * ACK the remote, then poll /status until the move ends and send FINAL to
+ * every remote waiting on that gate.
+ *
+ * Console (USB serial): `req <front|back> <open|close|partial>` runs a gate
+ * job as remote id 0 and logs the replies instead of transmitting — bench
+ * testing the gate side against lora/tools/mock_gate.py without a remote.
+ */
+#include <stdio.h>
+#include <string.h>
+#include "esp_console.h"
+#include "esp_event.h"
+#include "esp_http_client.h"
+#include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_random.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+#include "nvs_flash.h"
+#include "board.h"
+#include "proto.h"
+#include "radio.h"
+#include "relay_logic.h"
+#include "secrets.h"
+
+static const char *TAG = "relay";
+
+#define NUM_REMOTES 2
+#define CONSOLE_RID 0
+
+typedef struct {               /* radio task -> gate task */
+    uint8_t rid, cmd;
+    uint8_t nonce[LR_NONCE_LEN];
+} gate_req_t;
+
+typedef struct {               /* gate task -> radio task */
+    uint8_t rid, stage, result;
+    uint8_t nonce[LR_NONCE_LEN];
+} reply_t;
+
+static QueueHandle_t s_gate_q[2];
+static QueueHandle_t s_tx_q;
+static rl_nonce_slot_t s_nonce[NUM_REMOTES];
+static uint8_t s_ack_pkt[NUM_REMOTES][LR_MAX_PKT];   /* last ACK per remote, for retries */
+static size_t s_ack_len[NUM_REMOTES];
+static uint8_t s_ack_nonce[NUM_REMOTES][LR_NONCE_LEN];
+static bool s_radio_ok;
+
+static uint32_t now_ms(void)
+{
+    return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
+static const uint8_t *key_for(int rid)
+{
+    return (rid >= 1 && rid <= NUM_REMOTES) ? REMOTE_KEYS[rid - 1] : NULL;
+}
+
+/* ------------------------------------------------------------------ HTTP */
+
+/* GET http://<ip><path>; no redirects. Fills body, returns HTTP status or -1. */
+static int http_get(int gate, const char *path, char *body, size_t cap)
+{
+    char url[160];
+    snprintf(url, sizeof url, "http://%s%s", GATE_IP[gate], path);
+    esp_http_client_config_t cfg = {
+        .url = url,
+        .timeout_ms = HTTP_TIMEOUT_MS,
+        .disable_auto_redirect = true,
+    };
+    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    int status = -1;
+    if (esp_http_client_open(c, 0) == ESP_OK) {
+        esp_http_client_fetch_headers(c);
+        status = esp_http_client_get_status_code(c);
+        int n = esp_http_client_read(c, body, cap - 1);
+        body[n > 0 ? n : 0] = '\0';
+    }
+    esp_http_client_cleanup(c);
+    return status;
+}
+
+static bool gate_status(int gate, gate_status_t *st)
+{
+    char path[64], body[96];
+    snprintf(path, sizeof path, "/status?k=%s", GATE_KEY[gate]);
+    return http_get(gate, path, body, sizeof body) == 200 && rl_parse_status(body, st);
+}
+
+/* 1 = accepted, 0 = rejected (busy), -1 = unreachable */
+static int gate_go(int gate, rl_action_t act)
+{
+    static const char *const c[] = { [RL_ACT_OPEN] = "open", [RL_ACT_CLOSE] = "close",
+                                     [RL_ACT_PARTIAL] = "partial", [RL_ACT_STOP] = "stop" };
+    char path[80], body[16];
+    snprintf(path, sizeof path, "/go?c=%s&k=%s", c[act], GATE_KEY[gate]);
+    int status = http_get(gate, path, body, sizeof body);
+    ESP_LOGI(TAG, "gate %d /go c=%s -> %d %s", gate, c[act], status, status == 303 ? body : "");
+    if (status != 303) return -1;
+    return strncmp(body, "ok", 2) == 0 ? 1 : 0;
+}
+
+/* ------------------------------------------------------------------ gate tasks */
+
+static void reply(const uint8_t *nonce, uint8_t rid, lr_stage_t stage, lr_result_t res)
+{
+    reply_t r = { .rid = rid, .stage = stage, .result = res };
+    memcpy(r.nonce, nonce, LR_NONCE_LEN);
+    xQueueSend(s_tx_q, &r, portMAX_DELAY);
+}
+
+static void gate_task(void *arg)
+{
+    int gate = (int)(intptr_t)arg;
+    rl_job_t job = {0};
+
+    for (;;) {
+        gate_req_t req;
+        TickType_t wait = job.active ? pdMS_TO_TICKS(RELAY_POLL_MS) : portMAX_DELAY;
+        if (xQueueReceive(s_gate_q[gate], &req, wait) == pdTRUE) {
+            gate_status_t st;
+            if (!gate_status(gate, &st)) {
+                reply(req.nonce, req.rid, LR_STAGE_ACK, LR_RES_UNREACHABLE);
+                continue;
+            }
+            lr_result_t imm = LR_RES_MOVING;
+            rl_action_t act = rl_decide((lr_cmd_t)req.cmd, &st, &imm);
+            if (act == RL_ACT_NONE && imm != LR_RES_MOVING) {
+                reply(req.nonce, req.rid, LR_STAGE_FINAL, imm);       /* already there */
+                continue;
+            }
+            if (act != RL_ACT_NONE) {
+                int r = gate_go(gate, act);
+                if (r < 0) { reply(req.nonce, req.rid, LR_STAGE_ACK, LR_RES_UNREACHABLE); continue; }
+                if (r == 0) { reply(req.nonce, req.rid, LR_STAGE_ACK, LR_RES_BUSY); continue; }
+            }
+            reply(req.nonce, req.rid, LR_STAGE_ACK, LR_RES_MOVING);
+            rl_job_add(&job, req.rid, req.nonce, now_ms());
+            continue;
+        }
+
+        /* poll the active job */
+        gate_status_t st;
+        lr_result_t fin;
+        bool done = gate_status(gate, &st) && rl_final(&st, &fin);
+        if (!done && (uint32_t)(now_ms() - job.started_ms) >= RELAY_FINAL_TIMEOUT_MS) {
+            fin = LR_RES_FAULT;
+            done = true;
+        }
+        if (done) {
+            ESP_LOGI(TAG, "gate %d move over: result %d, telling %d remote(s)", gate, fin, job.n);
+            for (int i = 0; i < job.n; i++) {
+                reply(job.req[i].nonce, job.req[i].rid, LR_STAGE_FINAL, fin);
+            }
+            job.active = false;
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ radio task */
+
+static void send_reply(const reply_t *r)
+{
+    if (r->rid == CONSOLE_RID) {
+        ESP_LOGI(TAG, "[console] reply %s result %d", r->stage == LR_STAGE_ACK ? "ACK" : "FINAL", r->result);
+        return;
+    }
+    lr_msg_t m = { .type = LR_REPLY, .rid = r->rid, .stage = r->stage, .result = r->result };
+    memcpy(m.nonce, r->nonce, LR_NONCE_LEN);
+    uint8_t pkt[LR_MAX_PKT];
+    size_t n = lr_encode(&m, key_for(r->rid), pkt);
+    if (!s_radio_ok) return;
+    radio_send(pkt, n);
+    /* keep the latest reply per remote: a retried CMD with this nonce gets it again */
+    int i = r->rid - 1;
+    memcpy(s_ack_pkt[i], pkt, n);
+    s_ack_len[i] = n;
+    memcpy(s_ack_nonce[i], r->nonce, LR_NONCE_LEN);
+}
+
+static void handle_packet(const uint8_t *buf, int len)
+{
+    int rid = lr_peek_rid(buf, len);
+    const uint8_t *key = key_for(rid);
+    lr_msg_t m;
+    if (!key || lr_decode(buf, len, key, &m) != LR_OK) {
+        ESP_LOGD(TAG, "dropped packet (rid %d)", rid);
+        return;
+    }
+    rl_nonce_slot_t *slot = &s_nonce[rid - 1];
+
+    if (m.type == LR_HELLO) {
+        lr_msg_t r = { .type = LR_NONCE, .rid = (uint8_t)rid };
+        esp_fill_random(r.nonce, LR_NONCE_LEN);
+        rl_nonce_issue(slot, r.nonce, now_ms());
+        uint8_t pkt[LR_MAX_PKT];
+        radio_send(pkt, lr_encode(&r, key, pkt));
+        return;
+    }
+    if (m.type != LR_CMD) return;
+
+    switch (rl_nonce_check(slot, m.nonce, now_ms())) {
+    case RL_FRESH: {
+        ESP_LOGI(TAG, "remote %d: gate %d cmd %d", rid, m.gate, m.cmd);
+        gate_req_t g = { .rid = (uint8_t)rid, .cmd = m.cmd };
+        memcpy(g.nonce, m.nonce, LR_NONCE_LEN);
+        xQueueSend(s_gate_q[m.gate], &g, 0);
+        break;
+    }
+    case RL_DUPLICATE:
+        /* a retry: resend our reply if it is ready (gate task may still be on HTTP) */
+        if (s_ack_len[rid - 1] && memcmp(s_ack_nonce[rid - 1], m.nonce, LR_NONCE_LEN) == 0) {
+            radio_send(s_ack_pkt[rid - 1], s_ack_len[rid - 1]);
+        }
+        break;
+    case RL_REJECT:
+        ESP_LOGW(TAG, "remote %d: stale or unknown nonce, ignored", rid);
+        break;
+    }
+}
+
+static void radio_task(void *arg)
+{
+    uint8_t buf[LR_MAX_PKT + 8];
+    for (;;) {
+        if (s_radio_ok) {
+            int n = radio_recv(buf, sizeof buf, 50);
+            if (n > 0) handle_packet(buf, n);
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(50));
+        }
+        reply_t r;
+        while (xQueueReceive(s_tx_q, &r, 0) == pdTRUE) send_reply(&r);
+    }
+}
+
+/* ------------------------------------------------------------------ Wi-Fi + console */
+
+static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    if (base == WIFI_EVENT && (id == WIFI_EVENT_STA_START || id == WIFI_EVENT_STA_DISCONNECTED)) {
+        esp_wifi_connect();
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        ESP_LOGI(TAG, "Wi-Fi up: " IPSTR, IP2STR(&((ip_event_got_ip_t *)data)->ip_info.ip));
+    }
+}
+
+static void wifi_start(void)
+{
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    esp_netif_create_default_wifi_sta();
+    wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&init));
+    esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, NULL);
+    esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event, NULL);
+    wifi_config_t wc = {0};
+    strncpy((char *)wc.sta.ssid, WIFI_SSID, sizeof wc.sta.ssid);
+    strncpy((char *)wc.sta.password, WIFI_PASS, sizeof wc.sta.password);
+    esp_wifi_set_mode(WIFI_MODE_STA);
+    esp_wifi_set_config(WIFI_IF_STA, &wc);
+    esp_wifi_set_ps(WIFI_PS_NONE);       /* mains powered: keep HTTP latency low */
+    ESP_ERROR_CHECK(esp_wifi_start());
+}
+
+static int console_req(int argc, char **argv)
+{
+    static const char *const cmds[] = { "open", "close", "partial" };
+    if (argc != 3) { printf("usage: req <front|back> <open|close|partial>\n"); return 1; }
+    int gate = strcmp(argv[1], "back") == 0 ? LR_GATE_BACK : LR_GATE_FRONT;
+    for (int c = 0; c < 3; c++) {
+        if (strcmp(argv[2], cmds[c]) == 0) {
+            gate_req_t g = { .rid = CONSOLE_RID, .cmd = (uint8_t)c };
+            xQueueSend(s_gate_q[gate], &g, 0);
+            return 0;
+        }
+    }
+    printf("unknown command\n");
+    return 1;
+}
+
+static void console_start(void)
+{
+    esp_console_repl_t *repl = NULL;
+    esp_console_repl_config_t rc = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
+    rc.prompt = "relay>";
+    esp_console_dev_usb_serial_jtag_config_t dc = ESP_CONSOLE_DEV_USB_SERIAL_JTAG_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_console_new_repl_usb_serial_jtag(&dc, &rc, &repl));
+    const esp_console_cmd_t cmd = { .command = "req", .help = "req <front|back> <open|close|partial>",
+                                    .func = console_req };
+    esp_console_cmd_register(&cmd);
+    ESP_ERROR_CHECK(esp_console_start_repl(repl));
+}
+
+void relay_main(void)
+{
+    esp_err_t e = nvs_flash_init();
+    if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        nvs_flash_erase();
+        nvs_flash_init();
+    }
+    wifi_start();
+    s_radio_ok = radio_init();
+    if (!s_radio_ok) ESP_LOGE(TAG, "radio init failed; console still works");
+
+    s_tx_q = xQueueCreate(8, sizeof(reply_t));
+    for (int g = 0; g < 2; g++) {
+        s_gate_q[g] = xQueueCreate(4, sizeof(gate_req_t));
+        xTaskCreate(gate_task, g ? "gate_back" : "gate_front", 6144, (void *)(intptr_t)g, 5, NULL);
+    }
+    xTaskCreate(radio_task, "radio", 4096, NULL, 6, NULL);
+    console_start();
+}

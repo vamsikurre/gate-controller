@@ -1,0 +1,113 @@
+# LoRa Gate Remote
+
+Two handheld remotes talk LoRa (866 MHz) to one relay near the gates. The relay
+drives the gates over the house Wi-Fi through each gate's `/go` and `/status`
+(see `DIAGNOSTIC_AP.md`). Design: `docs/superpowers/specs/2026-11-19-lora-remote-design.md`.
+
+All three boards are **XIAO ESP32S3 + Wio-SX1262 kits**. Same firmware
+(`lora/`), built in three roles: `relay`, `remote1`, `remote2`.
+
+---
+
+## Remote wiring
+
+Never power a board without its antenna on the SMA pigtail.
+
+| XIAO pad | GPIO | Connect to |
+|---|---|---|
+| D0 | 1 | OPEN button → GND (diagonal legs of the 6×6 switch) |
+| D1 | 2 | CLOSE button → GND |
+| D2 | 3 | Slide switch middle pin; one outer pin → GND (GND side = **front** gate) |
+| D3 | 4 | Battery divider midpoint: BAT+ → 220 kΩ → D3 → 220 kΩ → GND |
+| D4 | 5 | LED red via 150 Ω |
+| D5 | 6 | LED green via 47 Ω |
+| D6 | 43 | LED blue via 47 Ω (flickers once at boot: harmless) |
+| GND | — | LED cathodes (5050: tie the three cathode pads together) |
+| BAT+ / BAT− | — | Protected 702030 LiPo, red to + (check twice: reversed kills the board) |
+
+D7–D10 stay free: D8–D10 are the LoRa module's SPI bus. Don't solder pin headers;
+the case floor has no slots for them.
+
+```
+ lid, antenna end up          side wall
+ ┌───────────────┐
+ │  ( O )  ( C ) │  OPEN / CLOSE caps       ▭  slide switch (front/back)
+ │       ◦       │  LED window
+ │   board +     │
+ │   battery     │
+ └──USB-C────────┘
+```
+
+Case: `hardware/remote_case/` (`remote_bottom.stl`, `remote_lid.stl`, 2× `button_cap.stl`).
+Re-generate after measuring parts: `python hardware/remote_case/make_case.py`.
+
+## Keys and secrets
+
+1. `cp lora/main/secrets.example.h lora/main/secrets.h` (gitignored).
+2. Wi-Fi SSID/password (relay only).
+3. Gate link keys: from each gate's status page (One-tap links, the `k=` value).
+   Front = 192.168.2.13, back = 192.168.2.12.
+4. Two remote keys: run twice and paste each into `REMOTE_KEYS`:
+   `python -c "import os;print(', '.join(hex(b) for b in os.urandom(16)))"`
+5. Build all three roles from the same `secrets.h`.
+
+Lost a remote: put a new random key in its `REMOTE_KEYS` slot and reflash the relay
+(and the replacement remote). The other remote keeps working.
+
+## Build and flash
+
+From an ESP-IDF v5.4.4 shell, in `lora/`:
+
+```
+idf.py -B build_relay   -D SDKCONFIG=build_relay/sdkconfig   -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.relay"   build
+idf.py -B build_remote1 -D SDKCONFIG=build_remote1/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.remote1" build
+idf.py -B build_remote2 -D SDKCONFIG=build_remote2/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.remote2" build
+idf.py -B build_remote1 -p COMx flash monitor
+```
+
+A remote sleeps almost all the time and then is not on USB. To flash it: hold
+**OPEN + CLOSE for 3 s** — the LED goes cyan and it stays awake for 60 s.
+Stuck firmware: open the case, hold BOOT while plugging in USB.
+
+Range test before mounting: add `;sdkconfig.bench` to the defaults of a relay and a
+remote build. The relay logs each packet with RSSI; the remote sends every 2 s and
+blinks green on each echo. Walk to where you will use it.
+
+## Relay
+
+Mount in the junction box near the gates: HLK-10M05 5 V → XIAO 5V/GND, 5×20 mm
+fuse (T500mA, or 1 A fast) and 14D471K varistor on the mains side, antenna outside
+the box. It needs the house Wi-Fi.
+
+Bench test without the gates — run a fake gate on the PC:
+
+```
+python lora/tools/mock_gate.py --port 8080 --key test   # --fail-move, --start open
+```
+
+Point `GATE_IP` at `"<pc-ip>:8080"` and `GATE_KEY` at `"test"`, flash the relay, then
+in `idf.py monitor` type `req front open` (also `close`, `partial`, `back`). The log
+shows `/go`, the ACK and the FINAL the remotes would get.
+
+## LED
+
+| LED | Meaning |
+|---|---|
+| green ×1 | relay reached the gate, gate moving |
+| green ×2 | gate fully **open** |
+| blue ×2 | gate fully **closed** |
+| cyan ×2 | stopped (you pressed the other button), or partial open done |
+| amber ×1 | gate busy, command refused — try again |
+| amber ×3 | gate did not finish: obstruction or timeout |
+| red, one long | no answer from the relay (out of range, relay off) |
+| red ×4 fast | relay answered but could not reach the gate (Wi-Fi/gate down) |
+| purple ×1 after any of the above | battery low, charge soon |
+| purple ×3 | battery too low, nothing sent — charge it |
+
+Buttons: OPEN, double-click OPEN = partial open, CLOSE. Pressing the other button
+while the gate moves stops it. The slide switch picks the gate.
+
+## Bench results
+
+Fill in after Task 6/8 hardware checks: range (RSSI/SNR at the road), battery
+reading vs multimeter, deep-sleep current.
