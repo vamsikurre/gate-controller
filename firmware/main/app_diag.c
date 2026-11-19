@@ -68,6 +68,7 @@ static const char *TAG = "app_diag";
 #define DIAG_NVS_PULSE_KEY "pulse_ms"
 #define DIAG_NVS_PART_KEY  "partial_ms"
 #define DIAG_NVS_HIDE_KEY  "ap_hidden"
+#define DIAG_NVS_LINK_KEY  "link_key"
 #define DIAG_NVS_MQTTRB_KEY "mqtt_reboots"
 
 /* If Wi-Fi is up but RainMaker's MQTT session has been down this long, reboot.
@@ -428,6 +429,39 @@ static esp_err_t ap_hidden_save(bool hidden)
 }
 
 /* ---------------------------------------------------------------
+ * Direct-link key
+ * ---------------------------------------------------------------
+ * GET /go?c=open&k=<key> lets a phone home-screen shortcut work the gate in
+ * one tap. A bare GET would let any web page or link preview fire it, so the
+ * link carries a random per-node key (made once, kept in NVS). It adds no
+ * reach beyond the LAN page, which already has the buttons without a login.
+ * ponytail: no rotate button; erase NVS key "link_key" via OTA if a link leaks.
+ * --------------------------------------------------------------- */
+static char s_link_key[33];
+
+static void link_key_load(void)
+{
+    nvs_handle_t h;
+    size_t n = sizeof(s_link_key);
+    if (nvs_open(DIAG_NVS_NS, NVS_READWRITE, &h) != ESP_OK) {
+        return;    /* key stays empty, /go rejects everything */
+    }
+    if (nvs_get_str(h, DIAG_NVS_LINK_KEY, s_link_key, &n) != ESP_OK ||
+        strlen(s_link_key) != 32) {
+        uint8_t raw[16];
+        esp_fill_random(raw, sizeof(raw));
+        for (size_t i = 0; i < sizeof(raw); i++) {
+            snprintf(s_link_key + i * 2, 3, "%02x", raw[i]);
+        }
+        if (nvs_set_str(h, DIAG_NVS_LINK_KEY, s_link_key) != ESP_OK ||
+            nvs_commit(h) != ESP_OK) {
+            s_link_key[0] = '\0';    /* never hand out a key that dies on reboot */
+        }
+    }
+    nvs_close(h);
+}
+
+/* ---------------------------------------------------------------
  * Gate timing — mirrors what we pushed into app_gate, persisted here so
  * a tweak survives the next power cut. app_gate owns the real values and
  * clamps them; these are only what we last set and what we show.
@@ -622,6 +656,13 @@ static esp_err_t root_get(httpd_req_t *req)
                    "<td><a href='http://" IPSTR "/'>" IPSTR "</a><br>"
                    "<a href='http://%s.local/'>%s.local</a></td></tr>",
               IP2STR(&ip.ip), IP2STR(&ip.ip), s_hostname, s_hostname);
+        if (s_link_key[0]) {
+            CHUNK_BIG(req, "<tr><td>One-tap links (save as home-screen shortcuts; "
+                       "anyone with one can work the gate)</td><td>"
+                       "<a href='http://" IPSTR "/go?c=open&amp;k=%s'>Open</a> &middot; "
+                       "<a href='http://" IPSTR "/go?c=close&amp;k=%s'>Close</a></td></tr>",
+                  IP2STR(&ip.ip), s_link_key, IP2STR(&ip.ip), s_link_key);
+        }
     }
     CHUNK(req, "<tr><td>RainMaker MQTT</td><td><b>%s</b></td></tr>",
           s_mqtt_connected ? "connected" : "NOT CONNECTED");
@@ -701,6 +742,24 @@ static esp_err_t root_get(httpd_req_t *req)
     return ESP_OK;
 }
 
+/* Run c, then 303 back to "/" so a reload or restored tab never repeats it. */
+static esp_err_t run_cmd_and_redirect(httpd_req_t *req, const char *c)
+{
+    esp_err_t err = ESP_ERR_INVALID_ARG;
+    if (!strcmp(c, "open"))         err = gate_command(GATE_CMD_OPEN);
+    else if (!strcmp(c, "close"))   err = gate_command(GATE_CMD_CLOSE);
+    else if (!strcmp(c, "stop"))    err = gate_command(GATE_CMD_STOP);
+    else if (!strcmp(c, "partial")) err = gate_command(GATE_CMD_PARTIAL_OPEN);
+
+    /* Not req->uri: on /go it carries the link key, and the log is served at /log. */
+    ESP_LOGI(TAG, "Local command '%s' via %s -> %s", c,
+             strncmp(req->uri, "/go", 3) == 0 ? "/go" : "/cmd", esp_err_to_name(err));
+    httpd_resp_set_status(req, "303 See Other");
+    httpd_resp_set_hdr(req, "Location", "/");
+    httpd_resp_sendstr(req, err == ESP_OK ? "ok" : "rejected");
+    return ESP_OK;
+}
+
 static esp_err_t cmd_post(httpd_req_t *req)
 {
     char body[128], c[16] = {0};
@@ -709,18 +768,28 @@ static esp_err_t cmd_post(httpd_req_t *req)
         return ESP_FAIL;
     }
     httpd_query_key_value(body, "c", c, sizeof(c));
+    return run_cmd_and_redirect(req, c);
+}
 
-    esp_err_t err = ESP_ERR_INVALID_ARG;
-    if (!strcmp(c, "open"))         err = gate_command(GATE_CMD_OPEN);
-    else if (!strcmp(c, "close"))   err = gate_command(GATE_CMD_CLOSE);
-    else if (!strcmp(c, "stop"))    err = gate_command(GATE_CMD_STOP);
-    else if (!strcmp(c, "partial")) err = gate_command(GATE_CMD_PARTIAL_OPEN);
-
-    ESP_LOGI(TAG, "Local AP command '%s' -> %s", c, esp_err_to_name(err));
-    httpd_resp_set_status(req, "303 See Other");
-    httpd_resp_set_hdr(req, "Location", "/");
-    httpd_resp_sendstr(req, err == ESP_OK ? "ok" : "rejected");
-    return ESP_OK;
+static esp_err_t go_get(httpd_req_t *req)
+{
+    /* Chrome prerenders and prefetches likely URLs; those carry one of these.
+     * A speculative load must never move the gate. */
+    if (httpd_req_get_hdr_value_len(req, "Sec-Purpose") > 0 ||
+        httpd_req_get_hdr_value_len(req, "Purpose") > 0) {
+        httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "no prefetch");
+        return ESP_FAIL;
+    }
+    char q[96] = {0}, c[16] = {0}, k[sizeof(s_link_key)] = {0};
+    httpd_req_get_url_query_str(req, q, sizeof(q));
+    httpd_query_key_value(q, "c", c, sizeof(c));
+    httpd_query_key_value(q, "k", k, sizeof(k));
+    if (!s_link_key[0] || strcmp(k, s_link_key) != 0) {
+        ESP_LOGW(TAG, "Rejected /go: bad or missing key");
+        httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "bad key");
+        return ESP_FAIL;
+    }
+    return run_cmd_and_redirect(req, c);
 }
 
 static esp_err_t wifi_post(httpd_req_t *req)
@@ -1105,6 +1174,7 @@ void diag_start(const char *name)
 
     ap_pass_load();
     ap_hidden_load();
+    link_key_load();
     tuning_load();
     token_init();
 
@@ -1140,6 +1210,7 @@ void diag_start(const char *name)
         { .uri = "/scan",   .method = HTTP_GET,  .handler = scan_get },
         { .uri = "/log",    .method = HTTP_GET,  .handler = log_get },
         { .uri = "/cmd",    .method = HTTP_POST, .handler = cmd_post },
+        { .uri = "/go",     .method = HTTP_GET,  .handler = go_get },
         { .uri = "/wifi",   .method = HTTP_POST, .handler = wifi_post },
         { .uri = "/appass", .method = HTTP_POST, .handler = appass_post },
         { .uri = "/tune",   .method = HTTP_POST, .handler = tune_post },

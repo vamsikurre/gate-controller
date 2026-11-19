@@ -144,6 +144,20 @@ the gate from a browser. That is the same trust boundary as the RainMaker app
 on a phone that is signed in, but worth knowing before you hand out the guest
 Wi-Fi password.
 
+### One-tap links
+
+The status page lists **One-tap links** (Open, Close) of the form
+`http://<ip>/go?c=open&k=<key>`. Save them as phone home-screen shortcuts and one
+tap works the gate, no page in between.
+
+- `k` is a random 32-hex key made on first boot and kept in NVS (`diag/link_key`),
+  so a web page or link preview that guesses `/go?c=open` gets a 403.
+- Requests carrying `Sec-Purpose` / `Purpose` (browser prefetch / prerender) are
+  refused, so the browser guessing ahead cannot move the gate.
+- The reply is a 303 to `/`, so reloading or restoring the tab does not repeat it.
+- Anyone holding a link can work that gate from your LAN. There is no rotate
+  button: if a link leaks, erasing `diag/link_key` makes a new key on next boot.
+
 ---
 
 ## Fixing the Wi-Fi
