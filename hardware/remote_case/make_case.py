@@ -40,6 +40,8 @@ LED_HOLE = 3.0        # LED window (fill with hot glue = diffuser)
 SLOT_L, SLOT_H = 4.5, 2.2   # slide switch slot (lever 1.5 + 2 travel + clearance)
 SLOT_Z = 0.0
 PILLAR = 7.0          # square pillar under each switch
+SMA_HOLE = 6.8        # antenna jack hole (thread 6.35 mm + print shrink)
+SMA_Y, SMA_Z = 29.3, -2.2   # measured: hole centre in the source end wall (x 33.0-33.8)
 # Floor vent pattern: sealed against moisture, kept as a RECESS_D deep decorative
 # pattern on the outside, and extended over the old pin-header slits (no headers on
 # the remote's XIAO, wires are soldered to the pads).
@@ -132,6 +134,8 @@ def build():
     y_in = float(np.float32(wv[np.abs(wv[:, 1] - (WALL_Y - 1.0)) < 0.05][:, 1].min()))
     y_out = float(np.float32(wv[:, 1].max()))
     tub += cube(x0, y_in, z0, x1, y_out, z1)
+    # SMA bulkhead (1/4"-36, 6.35 mm thread): the source's 6.5 mm hole prints too tight
+    tub -= mf.Manifold.cylinder(8.0, SMA_HOLE / 2, SMA_HOLE / 2, 64).rotate([0, 90, 0]).translate([29.0, SMA_Y, SMA_Z])
     tub = tub.trim_by_plane([0, 0, 1], FLOOR_BOTTOM)   # one flat underside, no micro-steps
     bot = to_tm(tub)
 
