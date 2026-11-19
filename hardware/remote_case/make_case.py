@@ -127,7 +127,11 @@ def build():
         for x in xs:
             tub -= stadium(x, y, FLOOR_BOTTOM - 0.1, z_seal)
     x0, x1, z0, z1 = SIDE_HOLE
-    tub += cube(x0, WALL_Y - 1.2, z0, x1, WALL_Y, z1)
+    # exactly wall-thick, using the wall's own vertex coordinates so the faces merge
+    wv = bot.vertices[(bot.vertices[:, 0] > 15) & (bot.vertices[:, 0] < 28) & (bot.vertices[:, 1] > 44)]
+    y_in = float(np.float32(wv[np.abs(wv[:, 1] - (WALL_Y - 1.0)) < 0.05][:, 1].min()))
+    y_out = float(np.float32(wv[:, 1].max()))
+    tub += cube(x0, y_in, z0, x1, y_out, z1)
     tub = tub.trim_by_plane([0, 0, 1], FLOOR_BOTTOM)   # one flat underside, no micro-steps
     bot = to_tm(tub)
 
