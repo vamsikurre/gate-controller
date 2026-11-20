@@ -24,3 +24,6 @@ lora/sdkconfig.old
 lora/managed_components/
 lora/dependencies.lock
 lora/main/secrets.h
+
+# Python caches
+__pycache__/
