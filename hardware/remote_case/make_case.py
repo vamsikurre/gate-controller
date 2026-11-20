@@ -40,6 +40,17 @@ LED_HOLE = 3.0        # LED window (fill with hot glue = diffuser)
 SLOT_L, SLOT_H = 4.5, 2.2   # slide switch slot (lever 1.5 + 2 travel + clearance)
 SLOT_Z = 0.0
 PILLAR = 7.0          # square pillar under each switch
+# SS-12D00 slide switch (datasheet): body 8.5 (x) x 3.5 (z) x 3.5 deep, lever 1.5 sq, 2.0 travel
+SW_BODY_L, SW_BODY_H, SW_BODY_D = 8.5, 3.5, 3.5
+SW_CLEAR, SW_WALL = 0.15, 1.0
+# lid snap: bump on each side of the lid lip, groove in the tub wall (in the stretched section)
+SNAP_X = CUT_X + SPACER / 2      # centred in the new section
+SNAP_LEN = 8.0
+SNAP_Z = 9.3                     # lip spans z 8..11 when seated
+BUMP_R, BUMP_OUT = 0.6, 0.5      # bump radius / how far it stands proud of the lip
+GROOVE_R = 0.7
+LID_LIP_Y = (-11.13, 9.295)      # measured: lid lip outer faces (lid frame)
+TUB_IN_Y = (23.792, 44.628)      # measured: tub inner wall faces
 SMA_HOLE = 6.8        # antenna jack hole (thread 6.35 mm + print shrink)
 SMA_Y, SMA_Z = 29.3, -2.2   # measured: hole centre in the source end wall (x 33.0-33.8)
 # Floor vent pattern: sealed against moisture, kept as a RECESS_D deep decorative
@@ -115,6 +126,12 @@ def stadium(cx, cy, z0, z1):
     return cs.extrude(z1 - z0).translate([0, 0, z0])
 
 
+def rod(cx, cy, cz, length, r):
+    """Rounded bar along x (hull of two spheres): snap bump or groove."""
+    return mf.Manifold.batch_hull([mf.Manifold.sphere(r, 32).translate([cx + d, cy, cz])
+                                   for d in (-(length / 2 - r), length / 2 - r)])
+
+
 def wall_patch(mesh, z_from, z_to, z_profile, clip):
     """Solid outline of `mesh` at z_profile, clipped to (x0, y0, x1, y1), extruded over z."""
     from shapely.geometry import box as sbox
@@ -169,7 +186,16 @@ def build():
         x, y = CUT_X + BTN_X, BOT_CY + dy
         sp += cube(x - PILLAR / 2, y - PILLAR / 2, FLOOR_Z - 0.1, x + PILLAR / 2, y + PILLAR / 2, pillar_top)
     sx = CUT_X + SW_X
+    # pocket around the switch body against the inner wall; open towards the inside (pins)
+    y_in = TUB_IN_Y[1]
+    pl, ph = SW_BODY_L / 2 + SW_CLEAR, SW_BODY_H / 2 + SW_CLEAR
+    sp += cube(sx - pl - SW_WALL, y_in - SW_BODY_D, SLOT_Z - ph - SW_WALL,
+               sx + pl + SW_WALL, y_in + 0.01, SLOT_Z + ph + SW_WALL)
+    sp -= cube(sx - pl, y_in - SW_BODY_D - 1, SLOT_Z - ph, sx + pl, y_in + 0.01, SLOT_Z + ph)
     sp -= cube(sx - SLOT_L / 2, WALL_Y - 2, SLOT_Z - SLOT_H / 2, sx + SLOT_L / 2, WALL_Y + 1, SLOT_Z + SLOT_H / 2)
+    # snap grooves in both side walls
+    for y_face, into in ((TUB_IN_Y[0], -1), (TUB_IN_Y[1], +1)):
+        sp -= rod(SNAP_X, y_face - into * 0.1, SNAP_Z, SNAP_LEN + 1.4, GROOVE_R)
     near, far = halves(bot)
     bottom = trimesh.util.concatenate([near, to_tm(sp), far])
 
@@ -178,6 +204,9 @@ def build():
     for dy in (-BTN_DY, BTN_DY):
         sp -= cyl(CAP_HOLE, LID_UNDER - 3, LID_TOP + 1, CUT_X + BTN_X, LID_CY + dy)
     sp -= cyl(LED_HOLE, LID_UNDER - 3, LID_TOP + 1, CUT_X + LED_X, LID_CY)
+    # snap bumps on both sides of the lid lip
+    for y_face, out in ((LID_LIP_Y[0], -1), (LID_LIP_Y[1], +1)):
+        sp += rod(SNAP_X, y_face + out * (BUMP_OUT - BUMP_R), SNAP_Z, SNAP_LEN, BUMP_R)
     near, far = halves(lid)
     lid_out = trimesh.util.concatenate([near, to_tm(sp), far])
 
@@ -197,4 +226,10 @@ if __name__ == "__main__":
     src_len = np.ptp(trimesh.load(BOTTOM).bounds[:, 0])
     assert abs(np.ptp(b.bounds[:, 0]) - (src_len + SPACER)) < 0.2, b.bounds
     assert abs(pt + CAP_FLANGE_T + SWITCH_H + 0.2 - LID_UNDER) < 1e-6
+    # snap: seated bump (lid frame + LID_CY..BOT_CY shift) sits inside the groove on both sides
+    shift = BOT_CY - LID_CY
+    bump_left, bump_right = LID_LIP_Y[0] - BUMP_OUT + shift, LID_LIP_Y[1] + BUMP_OUT + shift
+    groove_left, groove_right = TUB_IN_Y[0] + 0.1 - GROOVE_R, TUB_IN_Y[1] - 0.1 + GROOVE_R
+    assert groove_left < bump_left < TUB_IN_Y[0] and TUB_IN_Y[1] < bump_right < groove_right, (bump_left, bump_right)
+    assert groove_left > TUB_IN_Y[0] - 1.0 + 0.3 and groove_right < TUB_IN_Y[1] + 1.0 - 0.3   # >= 0.3 mm wall left
     print("bottom", np.round(b.extents, 1), "lid", np.round(l.extents, 1), "pillar top z", round(pt, 2))

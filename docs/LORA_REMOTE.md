@@ -38,6 +38,11 @@ the case floor has no slots for them.
  └──USB-C────────┘
 ```
 
+Slide switch: push the SS-12D00 into the printed pocket from inside, lever through the
+slot, pins facing into the case (a dab of glue is optional). Lid: snaps on (two
+bumps click into grooves in the side walls); lever it off with a fingernail at the
+antenna end.
+
 Case: `hardware/remote_case/` (`remote_bottom.stl`, `remote_lid.stl`, 2× `button_cap.stl`).
 Re-generate after measuring parts: `python hardware/remote_case/make_case.py`.
 
