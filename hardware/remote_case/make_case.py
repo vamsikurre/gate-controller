@@ -20,7 +20,7 @@ from pathlib import Path
 HERE = Path(__file__).parent
 SRC = HERE.parent / "case2"
 BOTTOM = SRC / "seeed-xiao-esp32-s3-micro-case-with-battery-bottomV7_repaired.stl"
-LID = SRC / "seeed-xiao-esp32-s3-micro-case-with-battery-topV7_repaired.stl"
+LID = SRC / "lid_repaired_manifold.stl"   # made by repair_lid.py (source lid is not a valid solid)
 
 # ---- tunables (mm) -----------------------------------------------------------
 CUT_X = 22.5          # straight section of both shells (checked: constant 21..24)
@@ -47,8 +47,9 @@ SW_CLEAR, SW_WALL = 0.15, 1.0
 SNAP_X = CUT_X + SPACER / 2      # centred in the new section
 SNAP_LEN = 8.0
 SNAP_Z = 9.3                     # lip spans z 8..11 when seated
-BUMP_R, BUMP_OUT = 0.6, 0.5      # bump radius / how far it stands proud of the lip
-GROOVE_R = 0.7
+BUMP_R, BUMP_OUT = 0.5, 0.45     # bump radius / how far it stands proud of the lip
+GROOVE_R = 0.55                  # groove centre 0.2 mm inside the cavity -> 0.35 deep, 0.65 wall left
+GROOVE_IN = 0.2
 LID_LIP_Y = (-11.13, 9.295)      # measured: lid lip outer faces (lid frame)
 TUB_IN_Y = (23.792, 44.628)      # measured: tub inner wall faces
 SMA_HOLE = 6.8        # antenna jack hole (thread 6.35 mm + print shrink)
@@ -79,6 +80,15 @@ def to_mf(t):
                                tri_verts=np.asarray(t.faces, np.uint32)))
 
 
+def solid_tm(m):
+    """Export form: one watertight solid (drops zero-volume sliver pieces booleans can leave)."""
+    t = to_tm(m)
+    t.merge_vertices()
+    t = max(t.split(only_watertight=False), key=lambda b: abs(b.volume))
+    assert t.is_watertight and t.is_winding_consistent, "part is not a single printable solid"
+    return t
+
+
 def to_tm(m):
     g = m.to_mesh()
     return trimesh.Trimesh(g.vert_properties[:, :3], g.tri_verts, process=False)
@@ -103,10 +113,10 @@ def spacer(profile):
     return to_mf(t)
 
 
-def halves(mesh):
-    near = trimesh.intersections.slice_mesh_plane(mesh, [-1, 0, 0], [CUT_X, 0, 0], cap=True)
-    far = trimesh.intersections.slice_mesh_plane(mesh, [1, 0, 0], [CUT_X, 0, 0], cap=True)
-    far.apply_translation([SPACER, 0, 0])
+def halves_mf(m):
+    """Cut a solid at CUT_X and move the far part out by SPACER (solid booleans only)."""
+    near = m.trim_by_plane([-1, 0, 0], -CUT_X)
+    far = m.trim_by_plane([1, 0, 0], CUT_X).translate([SPACER, 0, 0])
     return near, far
 
 
@@ -195,9 +205,10 @@ def build():
     sp -= cube(sx - SLOT_L / 2, WALL_Y - 2, SLOT_Z - SLOT_H / 2, sx + SLOT_L / 2, WALL_Y + 1, SLOT_Z + SLOT_H / 2)
     # snap grooves in both side walls
     for y_face, into in ((TUB_IN_Y[0], -1), (TUB_IN_Y[1], +1)):
-        sp -= rod(SNAP_X, y_face - into * 0.1, SNAP_Z, SNAP_LEN + 1.4, GROOVE_R)
-    near, far = halves(bot)
-    bottom = trimesh.util.concatenate([near, to_tm(sp), far])
+        sp -= rod(SNAP_X, y_face - into * GROOVE_IN, SNAP_Z, SNAP_LEN + 1.4, GROOVE_R)
+    near, far = halves_mf(tub)
+    bottom_m = near + sp + far
+    bottom = solid_tm(bottom_m)
 
     # lid spacer: button holes + LED window through the plate
     sp = spacer(section_profile(lid))
@@ -207,8 +218,9 @@ def build():
     # snap bumps on both sides of the lid lip
     for y_face, out in ((LID_LIP_Y[0], -1), (LID_LIP_Y[1], +1)):
         sp += rod(SNAP_X, y_face + out * (BUMP_OUT - BUMP_R), SNAP_Z, SNAP_LEN, BUMP_R)
-    near, far = halves(lid)
-    lid_out = trimesh.util.concatenate([near, to_tm(sp), far])
+    near, far = halves_mf(to_mf(lid))
+    lid_m = near + sp + far
+    lid_out = solid_tm(lid_m)
 
     # button cap: flange inside, stem through the plate, CAP_PROUD above
     stem_len = (LID_TOP - LID_UNDER) + CAP_PROUD
@@ -216,7 +228,7 @@ def build():
 
     bottom.export(HERE / "remote_bottom.stl")
     lid_out.export(HERE / "remote_lid.stl")
-    to_tm(cap).export(HERE / "button_cap.stl")
+    solid_tm(cap).export(HERE / "button_cap.stl")
     return bottom, lid_out, pillar_top
 
 
@@ -229,7 +241,7 @@ if __name__ == "__main__":
     # snap: seated bump (lid frame + LID_CY..BOT_CY shift) sits inside the groove on both sides
     shift = BOT_CY - LID_CY
     bump_left, bump_right = LID_LIP_Y[0] - BUMP_OUT + shift, LID_LIP_Y[1] + BUMP_OUT + shift
-    groove_left, groove_right = TUB_IN_Y[0] + 0.1 - GROOVE_R, TUB_IN_Y[1] - 0.1 + GROOVE_R
+    groove_left, groove_right = TUB_IN_Y[0] + GROOVE_IN - GROOVE_R, TUB_IN_Y[1] - GROOVE_IN + GROOVE_R
     assert groove_left < bump_left < TUB_IN_Y[0] and TUB_IN_Y[1] < bump_right < groove_right, (bump_left, bump_right)
-    assert groove_left > TUB_IN_Y[0] - 1.0 + 0.3 and groove_right < TUB_IN_Y[1] + 1.0 - 0.3   # >= 0.3 mm wall left
+    assert groove_left > TUB_IN_Y[0] - 1.0 + 0.6 and groove_right < TUB_IN_Y[1] + 1.0 - 0.6   # >= 0.6 mm wall left
     print("bottom", np.round(b.extents, 1), "lid", np.round(l.extents, 1), "pillar top z", round(pt, 2))

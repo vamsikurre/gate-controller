@@ -1,0 +1,115 @@
+"""Virtual assembly check for the printed parts: run before ordering prints.
+
+Seats the lid on the tub, a button cap in its hole, the SS-12D00 switch body in
+its pocket, a 6x6x5 tactile switch on its pillar, and the assembled remote in the
+car holder, and reports any collision (overlap volume) and the clearances.
+
+Run:  python make_case.py && python make_holder.py && python check_fit.py
+"""
+from pathlib import Path
+import numpy as np
+import trimesh
+import manifold3d as mf
+import make_case as mc
+import make_holder as mh
+
+HERE = Path(__file__).parent
+
+
+def load(name):
+    t = trimesh.load(HERE / name)
+    return mf.Manifold(mf.Mesh(vert_properties=np.asarray(t.vertices, np.float32),
+                               tri_verts=np.asarray(t.faces, np.uint32)))
+
+
+def overlap(a, b):
+    return (a ^ b).volume()
+
+
+def gap(a, b):
+    """Smallest distance between two solids that do not overlap (mm)."""
+    return a.min_gap(b, 5.0)
+
+
+def box(x0, y0, z0, x1, y1, z1):
+    return mf.Manifold.cube([x1 - x0, y1 - y0, z1 - z0]).translate([x0, y0, z0])
+
+
+def main():
+    ok = True
+
+    def report(name, coll, clear=None, need=0.0):
+        nonlocal ok
+        bad = coll > 0.01 or (clear is not None and clear < need)
+        ok &= not bad
+        c = "" if clear is None else f", clearance {clear:.2f} mm"
+        print(f"{'FAIL' if bad else 'ok  '}  {name}: overlap {coll:.3f} mm3{c}")
+
+    tub, lid, cap = load("remote_bottom.stl"), load("remote_lid.stl"), load("button_cap.stl")
+    lid_seated = lid.translate([0, mc.BOT_CY - mc.LID_CY, 0])
+    # The original Thingiverse lid already sits 0.04 mm into the rim and touches two small
+    # spots: every overlap piece must be either that kind of contact (< 0.06 mm thick) or
+    # one the original design has too. Anything else is a collision we introduced.
+    orig = (load("../case2/seeed-xiao-esp32-s3-micro-case-with-battery-bottomV7_repaired.stl")
+            ^ load("../case2/lid_repaired_manifold.stl").translate([0, mc.BOT_CY - mc.LID_CY, 0]))
+    orig_boxes = [np.array(p.bounding_box()) for p in orig.decompose()]
+    new_pieces = []
+    for piece in (tub ^ lid_seated).decompose():
+        b = np.array(piece.bounding_box())
+        thin = min(b[3:] - b[:3]) < 0.06
+        shifted = b.copy()
+        if b[0] > mc.CUT_X:
+            shifted[[0, 3]] -= mc.SPACER
+        known = any(np.allclose(shifted, o, atol=0.05) for o in orig_boxes)
+        if not (thin or known):
+            new_pieces.append((np.round(b, 2).tolist(), round(piece.volume(), 4)))
+    for nb in new_pieces:
+        print("      new lid/tub collision:", nb)
+    report("lid seated on tub: no collision beyond the original design's contact",
+           sum(v for _, v in new_pieces))
+
+    for dy in (-mc.BTN_DY, mc.BTN_DY):
+        x, y = mc.CUT_X + mc.BTN_X, mc.BOT_CY + dy
+        c = cap.translate([x, y, mc.LID_UNDER - mc.CAP_FLANGE_T - 0.3])    # 0.3 below: measures the sides
+        report(f"button cap at y={y:.1f} in its lid hole (side clearance)", overlap(lid_seated, c), gap(lid_seated, c), 0.15)
+        sw_top = mc.LID_UNDER - mc.CAP_FLANGE_T - 0.2                      # actuator top under the cap
+        tact = box(x - 3, y - 3, sw_top - mc.SWITCH_H + 0.05, x + 3, y + 3, sw_top)   # resting on the pillar
+        report(f"6x6x5 switch on pillar y={y:.1f} vs tub", overlap(tub, tact), gap(tub, tact))
+        report(f"6x6x5 switch y={y:.1f} vs lid", overlap(lid_seated, tact), gap(lid_seated, tact))
+
+    sx = mc.CUT_X + mc.SW_X
+    y_in = mc.TUB_IN_Y[1]
+    body = box(sx - mc.SW_BODY_L / 2, y_in - mc.SW_BODY_D, mc.SLOT_Z - mc.SW_BODY_H / 2,
+               sx + mc.SW_BODY_L / 2, y_in - 0.3, mc.SLOT_Z + mc.SW_BODY_H / 2)   # 0.3 off the wall: measures the pocket sides
+    lever_l = 1.5
+    for pos in (-1, 1):                                                    # both switch positions
+        lever = box(sx + pos * 1.0 - lever_l / 2, y_in - 0.01, -lever_l / 2,
+                    sx + pos * 1.0 + lever_l / 2, y_in + 3.0, lever_l / 2)
+        report(f"slide lever (position {pos:+d}) through slot", overlap(tub, lever), gap(tub, lever), 0.1)
+    report("SS-12D00 body in its pocket", overlap(tub, body), gap(tub, body), 0.1)
+
+    # assembled remote standing USB-end down in the holder, floor towards the back plate
+    remote = tub + lid_seated
+    rb = remote.bounding_box()                                             # (xmin, ymin, zmin, xmax, ymax, zmax)
+    stood = (remote.translate([-rb[0], -rb[1], -rb[2]])
+             .rotate([0, -90, 0])                                          # remote x (length) -> up
+             )
+    sb = stood.bounding_box()
+    stood = stood.translate([-sb[0], -sb[1], -sb[2]])
+    # now: x = remote thickness (floor..lid), y = width, z = length. Holder wants
+    # y = thickness from the back plate, x = width.
+    stood = stood.rotate([0, 0, 90]).translate([0, 0, 0])
+    sb = stood.bounding_box()
+    stood = stood.translate([mh.WALL + mh.CLEAR - sb[0], mh.BACK + mh.CLEAR - sb[1], mh.FLOOR + 1.0 - sb[2]])   # lifted 1 mm: measures the sides
+    holder = load("holder.stl")
+    sb = stood.bounding_box()
+    print(f"      remote in holder: width {sb[3]-sb[0]:.1f} (pocket {mh.IN_W:.1f}), "
+          f"thickness {sb[4]-sb[1]:.1f} (pocket {mh.IN_T:.1f})")
+    report("remote in car holder (side clearances)", overlap(holder, stood), gap(holder, stood), 0.5)
+
+    print("\nALL FITS OK" if ok else "\nFIT PROBLEMS ABOVE")
+    return ok
+
+
+if __name__ == "__main__":
+    raise SystemExit(0 if main() else 1)
