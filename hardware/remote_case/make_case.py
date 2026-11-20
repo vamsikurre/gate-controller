@@ -52,6 +52,14 @@ GROOVE_R = 0.55                  # groove centre 0.2 mm inside the cavity -> 0.3
 GROOVE_IN = 0.2
 LID_LIP_Y = (-11.13, 9.295)      # measured: lid lip outer faces (lid frame)
 TUB_IN_Y = (23.792, 44.628)      # measured: tub inner wall faces
+# lanyard / key-ring lug on the antenna end's angled face (source frame, before the stretch):
+# face runs from (34.17, 31.0) to (27.0, 45.6) at floor level; lug sits flat on the print bed
+LUG_FACE = ((34.17, 31.0), (27.0, 45.6))
+LUG_W, LUG_OUT, LUG_T = 9.0, 9.0, 4.0     # width along the face, reach beyond it, thickness
+LUG_HOLE_OUT = 4.5                          # hole centre from the face: >= 1.5 mm solid between hole and wall
+LUG_HOLE = 4.0                              # key-ring wire / lanyard cord
+LUG_PAD = 3.0                               # inner pad behind the wall (strength), mm deep
+LUG_CHAMFER = 0.6
 SMA_HOLE = 6.8        # antenna jack hole (thread 6.35 mm + print shrink)
 SMA_Y, SMA_Z = 29.3, -2.2   # measured: hole centre in the source end wall (x 33.0-33.8)
 # Floor vent pattern: sealed against moisture, kept as a RECESS_D deep decorative
@@ -142,6 +150,36 @@ def rod(cx, cy, cz, length, r):
                                    for d in (-(length / 2 - r), length / 2 - r)])
 
 
+def lanyard_lug():
+    """Rounded lug with a hole, sticking straight out of the angled end face, plus a pad
+    inside the case behind it so a pull on the ring loads the floor, not just the 1 mm wall."""
+    from shapely.geometry import Point, Polygon as SPoly
+    (x1, y1), (x2, y2) = LUG_FACE
+    mx, my = (x1 + x2) / 2, (y1 + y2) / 2
+    t = np.array([x2 - x1, y2 - y1]) / np.hypot(x2 - x1, y2 - y1)      # along the face
+    n = np.array([t[1], -t[0]])                                       # outward normal
+    if n[0] < 0:
+        n = -n
+    tip = np.array([mx, my]) + n * (LUG_OUT - LUG_W / 2)
+    hole_c = np.array([mx, my]) + n * LUG_HOLE_OUT
+
+    def footprint(off):
+        root_in = 1.5 + LUG_PAD                                       # into wall + pad
+        h = LUG_W / 2 + off
+        a = np.array([mx, my]) - n * root_in
+        quad = SPoly([a + t * h, a - t * h, tip - t * h, tip + t * h])
+        return quad.union(Point(*tip).buffer(LUG_W / 2 + off, 48))
+
+    def slab(off, z0, z1):
+        g = footprint(off)
+        return mf.CrossSection([list(g.exterior.coords)[:-1]], mf.FillRule.EvenOdd).extrude(z1 - z0).translate([0, 0, z0])
+
+    z0, z1, c = FLOOR_BOTTOM, FLOOR_BOTTOM + LUG_T, LUG_CHAMFER
+    lug = mf.Manifold.batch_hull([slab(-c, z0, z0 + 0.01), slab(0, z0 + c, z1 - c), slab(-c, z1 - 0.01, z1)])
+    hole = mf.Manifold.cylinder(LUG_T + 2, LUG_HOLE / 2, LUG_HOLE / 2, 48).translate([hole_c[0], hole_c[1], z0 - 1])
+    return lug - hole
+
+
 def wall_patch(mesh, z_from, z_to, z_profile, clip):
     """Solid outline of `mesh` at z_profile, clipped to (x0, y0, x1, y1), extruded over z."""
     from shapely.geometry import box as sbox
@@ -186,6 +224,7 @@ def build():
     tub += wall_patch(bot, z_from=-6.9, z_to=-1.5, z_profile=-1.3, clip=(-11.5, 22.0, -8.4, 25.8))
     # SMA bulkhead (1/4"-36, 6.35 mm thread): the source's 6.5 mm hole prints too tight
     tub -= mf.Manifold.cylinder(8.0, SMA_HOLE / 2, SMA_HOLE / 2, 64).rotate([0, 90, 0]).translate([29.0, SMA_Y, SMA_Z])
+    tub += lanyard_lug()
     tub = tub.trim_by_plane([0, 0, 1], FLOOR_BOTTOM)   # one flat underside, no micro-steps
     bot = to_tm(tub)
 
@@ -236,7 +275,8 @@ if __name__ == "__main__":
     b, l, pt = build()
     # self-check: grew by SPACER, pillar leaves room for the switch + flange
     src_len = np.ptp(trimesh.load(BOTTOM).bounds[:, 0])
-    assert abs(np.ptp(b.bounds[:, 0]) - (src_len + SPACER)) < 0.2, b.bounds
+    above_lug = b.vertices[b.vertices[:, 2] > FLOOR_BOTTOM + LUG_T + 0.1]
+    assert abs(np.ptp(above_lug[:, 0]) - (src_len + SPACER)) < 0.2, b.bounds
     assert abs(pt + CAP_FLANGE_T + SWITCH_H + 0.2 - LID_UNDER) < 1e-6
     # snap: seated bump (lid frame + LID_CY..BOT_CY shift) sits inside the groove on both sides
     shift = BOT_CY - LID_CY
