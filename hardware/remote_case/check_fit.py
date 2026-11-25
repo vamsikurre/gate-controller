@@ -77,6 +77,13 @@ def main():
         report(f"6x6x5 switch on pillar y={y:.1f} vs tub", overlap(tub, tact), gap(tub, tact))
         report(f"6x6x5 switch y={y:.1f} vs lid", overlap(lid_seated, tact), gap(lid_seated, tact))
 
+    batt = box(mc.BATT_X0, mc.BOT_CY - mc.BATT_W / 2, mc.BATT_Z0,
+               mc.BATT_X0 + mc.BATT_L, mc.BOT_CY + mc.BATT_W / 2, mc.BATT_Z0 + mc.BATT_H)
+    report("battery resting on the post", overlap(tub, batt))
+    sides = batt.translate([0, 0, 0.5])                                    # lifted: measures walls / pillars, not the post
+    report("battery vs tub walls and pillars", overlap(tub, sides), gap(tub, sides), 0.3)
+    report("battery vs lid", overlap(lid_seated, batt), gap(lid_seated, batt), 0.3)
+
     sx = mc.CUT_X + mc.SW_X
     y_in = mc.TUB_IN_Y[1]
     body = box(sx - mc.SW_BODY_L / 2, y_in - mc.SW_BODY_D, mc.SLOT_Z - mc.SW_BODY_H / 2,

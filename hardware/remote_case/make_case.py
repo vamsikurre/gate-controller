@@ -25,10 +25,14 @@ LID = SRC / "lid_repaired_manifold.stl"   # made by repair_lid.py (source lid is
 # ---- tunables (mm) -----------------------------------------------------------
 CUT_X = 22.5          # straight section of both shells (checked: constant 21..24)
 SPACER = 20.0         # added length
-BTN_X = 5.5           # button row, measured from CUT_X
+BTN_X = 7.5           # button row, measured from CUT_X (7.5: pillars clear the battery's end)
 BTN_DY = 5.0          # buttons at centre +/- this (flange must clear lid lips at ~+/-9.4)
 LED_X = 14.0          # LED window, from CUT_X
 SW_X = 14.0           # slide switch slot centre, from CUT_X
+# battery (measured 2026-11-25: 702030 with protection board): rides on top of the board
+# stack and the source's post (top z 0.27), USB end just clear of the rounded inner corners
+BATT_L, BATT_W, BATT_H = 30.5, 19.5, 6.89
+BATT_X0, BATT_Z0 = -6.0, 0.3
 # parts -- ASSUMED from common listings; measure and fix:
 SWITCH_H = 5.0        # tactile switch height incl. actuator (6x6x5, Robu SKU 618182)
 CAP_HOLE = 6.4        # lid hole for the cap stem

@@ -11,7 +11,8 @@ All three boards are **XIAO ESP32S3 + Wio-SX1262 kits**. Same firmware
 
 ## Remote wiring
 
-Never power a board without its antenna on the SMA pigtail.
+Never power a board without the 860–930 MHz antenna plugged into the Wio-SX1262's U.FL
+socket (the 2.4 GHz one goes on the XIAO's own U.FL: relay only, remotes don't use Wi-Fi).
 
 | XIAO pad | GPIO | Connect to |
 |---|---|---|
@@ -25,8 +26,13 @@ Never power a board without its antenna on the SMA pigtail.
 | GND | — | LED cathodes: the 61-238 has 6 separate pads (anode + cathode per colour); tie the three cathodes to GND. Pad map: datasheet page 2 drawing, chamfered corner = pin 1 |
 | BAT+ / BAT− | — | Protected 702030 LiPo, red to + (check twice: reversed kills the board) |
 
-D7–D10 stay free: D8–D10 are the LoRa module's SPI bus. Don't solder pin headers;
-the case floor has no slots for them.
+D7–D10 stay free: D8–D10 are the LoRa module's SPI bus. The kit XIAOs come with pin
+headers pre-soldered and the case floor has no slots for them: pry the black spacer off and
+clip the pins **flush** with flush cutters (file any burr): the XIAO lies flat on the
+floor and the USB-C opening has only ~0.2 mm to spare. Don't desolder them (lifted
+pads). Solder the wires to the castellated pads from the top side. The battery lies on
+top of the board stack, its far end on the floor post. The Wio-SX1262 plugs onto the XIAO's top via the B2B
+connector, held by its double-sided tape pad.
 
 ```
  lid, antenna end up          side wall
