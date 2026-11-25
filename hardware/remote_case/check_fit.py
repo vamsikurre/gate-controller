@@ -50,8 +50,8 @@ def main():
     # The original Thingiverse lid already sits 0.04 mm into the rim and touches two small
     # spots: every overlap piece must be either that kind of contact (< 0.06 mm thick) or
     # one the original design has too. Anything else is a collision we introduced.
-    orig = (load("../case2/seeed-xiao-esp32-s3-micro-case-with-battery-bottomV7_repaired.stl")
-            ^ load("../case2/lid_repaired_manifold.stl").translate([0, mc.BOT_CY - mc.LID_CY, 0]))
+    orig = (mc.to_mf(mc.raised(trimesh.load(mc.BOTTOM)))
+            ^ mc.to_mf(mc.raised(trimesh.load(mc.LID))).translate([0, mc.BOT_CY - mc.LID_CY, 0]))
     orig_boxes = [np.array(p.bounding_box()) for p in orig.decompose()]
     new_pieces = []
     for piece in (tub ^ lid_seated).decompose():
@@ -79,6 +79,13 @@ def main():
 
     batt = box(mc.BATT_X0, mc.BOT_CY - mc.BATT_W / 2, mc.BATT_Z0,
                mc.BATT_X0 + mc.BATT_L, mc.BOT_CY + mc.BATT_W / 2, mc.BATT_Z0 + mc.BATT_H)
+    r = 2.0                                                                # XIAO's rounded corners
+    stack = (mf.CrossSection.square([mc.STACK_L - 2 * r, mc.STACK_W - 2 * r]).offset(r, mf.JoinType.Round, 2.0, 32)
+             .extrude(mc.STACK_H - 0.02).translate([-8.9 + r, mc.BOT_CY - mc.STACK_W / 2 + r, mc.FLOOR_Z + 0.02]))
+    report("board stack resting on the floor", overlap(tub, stack))
+    report("board stack vs tub walls and battery post", overlap(tub, stack.translate([0, 0, 0.3])),
+           gap(tub, stack.translate([0, 0, 0.3])), 0.05)   # located end wall..post: 0.29 play in all
+    report("board stack vs battery", overlap(stack, batt), gap(stack, batt), 0.2)
     report("battery resting on the post", overlap(tub, batt))
     sides = batt.translate([0, 0, 0.5])                                    # lifted: measures walls / pillars, not the post
     report("battery vs tub walls and pillars", overlap(tub, sides), gap(tub, sides), 0.3)

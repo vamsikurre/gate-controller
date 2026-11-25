@@ -30,9 +30,15 @@ BTN_DY = 5.0          # buttons at centre +/- this (flange must clear lid lips a
 LED_X = 14.0          # LED window, from CUT_X
 SW_X = 14.0           # slide switch slot centre, from CUT_X
 # battery (measured 2026-11-25: 702030 with protection board): rides on top of the board
-# stack and the source's post (top z 0.27), USB end just clear of the rounded inner corners
+# stack and the source's post (raised to match), USB end just clear of the rounded inner corners
 BATT_L, BATT_W, BATT_H = 30.5, 19.5, 6.89
-BATT_X0, BATT_Z0 = -6.0, 0.3
+# board stack (measured 2026-11-26): XIAO underside to top of the Wio-SX1262, headers clipped
+STACK_L, STACK_W, STACK_H = 21.45, 17.8, 9.33
+# Height is fine (battery top ~9.8, lid plate 11), but the battery (19.5) is wider than the
+# gap between the lid lip's sides (18.84): the lip is cut back from below over the battery.
+# If a taller stack ever needs it: RAISE moves everything above RAISE_Z (tub walls, lid
+# lip, lid USB-end plug) up; below it (floor, USB-C opening, SMA, switch slot) is unchanged.
+RAISE_Z, RAISE = 3.0, 0.0
 # parts -- ASSUMED from common listings; measure and fix:
 SWITCH_H = 5.0        # tactile switch height incl. actuator (6x6x5, Robu SKU 618182)
 CAP_HOLE = 6.4        # lid hole for the cap stem
@@ -50,7 +56,7 @@ SW_CLEAR, SW_WALL = 0.15, 1.0
 # lid snap: bump on each side of the lid lip, groove in the tub wall (in the stretched section)
 SNAP_X = CUT_X + SPACER / 2      # centred in the new section
 SNAP_LEN = 8.0
-SNAP_Z = 9.3                     # lip spans z 8..11 when seated
+SNAP_Z = 9.3 + RAISE             # lip spans z 8..11 (+RAISE) when seated
 BUMP_R, BUMP_OUT = 0.5, 0.45     # bump radius / how far it stands proud of the lip
 GROOVE_R = 0.55                  # groove centre 0.2 mm inside the cavity -> 0.35 deep, 0.65 wall left
 GROOVE_IN = 0.2
@@ -80,11 +86,22 @@ NEW_ROWS = [(25.73, EVEN_X), (27.85, ODD_X), (40.57, ODD_X), (42.69, EVEN_X)]  #
 
 # geometry of the source (from section at CUT_X): tub floor top z=-6.7, lid
 # plate underside z=11 (sits on tub rim), lid plate top z=13, outer wall y=45.628 (measured)
-FLOOR_Z, LID_UNDER, LID_TOP, WALL_Y = -6.7, 11.0, 13.0, 45.628
+FLOOR_Z, LID_UNDER, LID_TOP, WALL_Y = -6.7, 11.0 + RAISE, 13.0 + RAISE, 45.628
+BATT_X0, BATT_Z0 = -6.0, FLOOR_Z + STACK_H + 0.3     # 0.3: tape / B2B seating slack
+POST = (13.3, 32.2, 19.0, 36.2)                       # source's post behind the board (x0,y0,x1,y1)
 # original small side-wall opening near the antenna end (x 20.4..24.1, z -5.7..-4.0),
 # not used by the remote; the cut at CUT_X runs through it, so fill it
 SIDE_HOLE = (20.2, 24.3, -5.9, -3.8)
 BOT_CY, LID_CY = 34.2, -0.95          # shell centrelines in their own frames
+
+
+def raised(t):
+    """Source mesh with every vertex above RAISE_Z moved up RAISE (monotone in z: stays a valid solid)."""
+    t = t.copy()
+    v = t.vertices.copy()
+    v[v[:, 2] > RAISE_Z, 2] += RAISE
+    t.vertices = v
+    return t
 
 
 def to_mf(t):
@@ -203,7 +220,7 @@ def wall_patch(mesh, z_from, z_to, z_profile, clip):
 
 
 def build():
-    bot, lid = trimesh.load(BOTTOM), trimesh.load(LID)
+    bot, lid = raised(trimesh.load(BOTTOM)), raised(trimesh.load(LID))
 
     # floor: seal every vent from inside, keep/extend the pattern as an outside recess.
     # Real booleans on the source tub (it is a clean manifold) so recesses near the old
@@ -229,6 +246,8 @@ def build():
     # SMA bulkhead (1/4"-36, 6.35 mm thread): the source's 6.5 mm hole prints too tight
     tub -= mf.Manifold.cylinder(8.0, SMA_HOLE / 2, SMA_HOLE / 2, 64).rotate([0, 90, 0]).translate([29.0, SMA_Y, SMA_Z])
     tub += lanyard_lug()
+    # battery shelf: the source's post, raised to the top of the board stack
+    tub += cube(POST[0], POST[1], FLOOR_Z - 0.1, POST[2], POST[3], BATT_Z0)
     tub = tub.trim_by_plane([0, 0, 1], FLOOR_BOTTOM)   # one flat underside, no micro-steps
     bot = to_tm(tub)
 
@@ -263,6 +282,9 @@ def build():
         sp += rod(SNAP_X, y_face + out * (BUMP_OUT - BUMP_R), SNAP_Z, SNAP_LEN, BUMP_R)
     near, far = halves_mf(to_mf(lid))
     lid_m = near + sp + far
+    # lip relief over the battery (lid frame): lip stays only above the battery + 0.4
+    lid_m -= cube(BATT_X0 - 0.5, LID_CY - 12.0, LID_UNDER - 4.0, BATT_X0 + BATT_L + 0.5, LID_CY + 12.0,
+                  BATT_Z0 + BATT_H + 0.4)
     lid_out = solid_tm(lid_m)
 
     # button cap: flange inside, stem through the plate, CAP_PROUD above

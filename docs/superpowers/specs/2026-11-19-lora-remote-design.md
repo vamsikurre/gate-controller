@@ -210,8 +210,10 @@ redirect and must read the body to tell accepted from rejected.
 ## Open hardware item
 
 Case: `hardware/case2/` (Thingiverse thing:7192889). Measured from the STLs: outside
-45 × 23 × ~20 mm, inside ~41 × 20.6 × ~17 mm, 1 mm walls. Kit stack (~21 × 18 × 9 mm)
-on top of the 702030 battery (30 × 20 × 7 mm) fits as designed. No room for buttons,
+45 × 23 × ~20 mm, inside ~41 × 20.6 × ~17 mm, 1 mm walls. Seeed's case for this kit:
+the XIAO lies on the floor, the battery on top of the board stack (measured 9.33 mm).
+Our 702030 (30.5 × 19.5 × 6.89 measured) is wider than the lid lip's 18.84 mm gap, so
+the lip is cut back from below over the battery. No room for buttons,
 switch, LED and wiring: stretch the case ~15 mm in its straight middle section
 (→ ~60 mm long); OPEN, CLOSE and LED window on the top face over the new section, slide
 switch on the side wall. Hole sizes set from the actual parts once they arrive.
