@@ -2,7 +2,8 @@
 
 The remote drops in USB-C end down. A slot through the floor and up the front
 wall lets a cable that is already plugged into the remote slip in with it, so
-it charges while docked. Rounded edges and the lid's diagonal grooves on the
+it charges while docked. It clicks in: two domes on the back plate drop into the
+remote's floor recesses and ribs on the front cheeks hold it there. Rounded edges and the lid's diagonal grooves on the
 front, to match the remote.
 
 Run:  pip install trimesh manifold3d numpy
@@ -29,6 +30,15 @@ FRONT_H = 32.0           # front cheeks full pocket height (buttons/LED sit abov
 SLOT_W = 13.0            # cable slot: fits a USB-C plug overmold (~11-12 mm wide)
 R = 3.0                  # corner radius, like the remote's
 GROOVE_W, GROOVE_D, GROOVE_PITCH = 0.8, 0.6, 4.2   # lid-style diagonal grooves
+# click lock, using the case as ordered: two domes on the back plate drop into the top pair of
+# floor recesses (3.2 x 1.2 x 0.6 stadia, make_case EVEN_X[-1] at y 29.97 / 38.45), and a rib on
+# each front cheek keeps the remote pressed back onto them.
+LOCK_Z = 21.74           # recess centre above the remote's USB end (10.77 - -10.97)
+LOCK_DX = 4.24           # recesses at the width centre +/- this
+DOME_R, DOME_H = 1.0, 0.5   # sphere cap: 1.73 wide at the plate, sits ~0.3 into the 1.2 slot
+RIB_Z = 26.0             # rib height above the floor
+RIB_H = 1.05             # rib reach into the pocket: ~0.95 gap when seated + 0.1 preload.
+                         # Tuning knob: too stiff to dock -> sand the ribs / lower this; loose -> raise it
 
 IN_W = REMOTE_W + 2 * CLEAR
 IN_T = REMOTE_T + 2 * CLEAR
@@ -63,7 +73,7 @@ def cube(x0, y0, z0, x1, y1, z1):
     return mf.Manifold.cube([x1 - x0, y1 - y0, z1 - z0]).translate([x0, y0, z0])
 
 
-def build():
+def build(lock=True):
     # y = 0 is the back (taped) face, y grows toward the user; z up.
     # all outer edges rounded (bottom included), like the remote
     body = rounded_box(0, 0, 0, OUT_W, OUT_T, POCKET_H + FLOOR, R)
@@ -87,7 +97,23 @@ def build():
     cheeks = (cube(1.2, OUT_T - GROOVE_D - 0.1, FLOOR + 2.5, cx - SLOT_W / 2 - 1.2, OUT_T + 1, FLOOR + FRONT_H - 2.5)
               + cube(cx + SLOT_W / 2 + 1.2, OUT_T - GROOVE_D - 0.1, FLOOR + 2.5, OUT_W - 1.2, OUT_T + 1, FLOOR + FRONT_H - 2.5))
     shell -= grooves ^ cheeks
+    if lock:
+        shell += lock_parts()
     return shell
+
+
+def lock_parts():
+    z = FLOOR + LOCK_Z
+    domes = [mf.Manifold.sphere(DOME_R, 48).translate([OUT_W / 2 + dx, BACK + DOME_H - DOME_R, z])
+             for dx in (-LOCK_DX, LOCK_DX)]
+    plate = cube(WALL, 0, z - 2, OUT_W - WALL, BACK, z + 2)      # trims the caps' back halves
+    out = (domes[0] + domes[1]) - plate
+    # ribs: half-cylinders along x on the cheeks' inner faces, slot-side 2/3 of each cheek (flexes most)
+    y = BACK + IN_T
+    for xa, xb in ((WALL + 2.0, OUT_W / 2 - SLOT_W / 2), (OUT_W / 2 + SLOT_W / 2, OUT_W - WALL - 2.0)):
+        rib = mf.Manifold.cylinder(xb - xa, RIB_H, RIB_H, 48).rotate([0, 90, 0]).translate([xa, y, FLOOR + RIB_Z])
+        out += rib - cube(xa - 1, y, FLOOR + RIB_Z - 2, xb + 1, y + 2, FLOOR + RIB_Z + 2)
+    return out
 
 
 if __name__ == "__main__":

@@ -133,24 +133,44 @@ def main():
         report(f"SMA {name} vs lid", overlap(lid_seated, p), gap(lid_seated, p), 0.3)
     print(f"      SMA thread used by wall + washers + nut: {2.0 + mc.SMA_WASHERS + mc.SMA_NUT_T:.2f} mm")
 
-    # assembled remote standing USB-end down in the holder, floor towards the back plate
+    # assembled remote standing USB-end down in the holder, floor against the back plate, lid to the front
     remote = tub + lid_seated
     rb = remote.bounding_box()                                             # (xmin, ymin, zmin, xmax, ymax, zmax)
-    stood = (remote.translate([-rb[0], -rb[1], -rb[2]])
-             .rotate([0, -90, 0])                                          # remote x (length) -> up
-             )
+    stood = remote.translate([-rb[0], -rb[1], -rb[2]]).rotate([0, -90, 0])   # remote x (length, USB end low) -> up
     sb = stood.bounding_box()
-    stood = stood.translate([-sb[0], -sb[1], -sb[2]])
-    # now: x = remote thickness (floor..lid), y = width, z = length. Holder wants
-    # y = thickness from the back plate, x = width.
-    stood = stood.rotate([0, 0, 90]).translate([0, 0, 0])
+    # now: x = minus remote thickness, y = width, z = length. -90 about z: floor -> y min (back plate)
+    stood = stood.translate([-sb[0], -sb[1], -sb[2]]).rotate([0, 0, -90])
     sb = stood.bounding_box()
-    stood = stood.translate([mh.WALL + mh.CLEAR - sb[0], mh.BACK + mh.CLEAR - sb[1], mh.FLOOR + 1.0 - sb[2]])   # lifted 1 mm: measures the sides
-    holder = load("holder.stl")
+    stood = stood.translate([mh.OUT_W / 2 - (sb[0] + sb[3]) / 2, mh.BACK - sb[1], mh.FLOOR - sb[2]])  # centred, on the floor, touching the plate
     sb = stood.bounding_box()
     print(f"      remote in holder: width {sb[3]-sb[0]:.1f} (pocket {mh.IN_W:.1f}), "
           f"thickness {sb[4]-sb[1]:.1f} (pocket {mh.IN_T:.1f})")
-    report("remote in car holder (side clearances)", overlap(holder, stood), gap(holder, stood), 0.5)
+    plain = mh.build(lock=False)
+    side = stood.translate([0, mh.CLEAR, 1.0])                               # lifted 1 mm, centred: measures the sides
+    report("remote in car holder (side clearances)", overlap(plain, side), gap(plain, side), 0.5)
+
+    # click lock: how far off the back plate the remote sits seated (domes in the floor recesses)
+    # and while sliding in (domes on the flat between recesses), and the front ribs' squeeze
+    parts = mh.lock_parts().decompose()
+    domes = [q for q in parts if q.bounding_box()[4] < mh.BACK + 1]
+    ribs = [q for q in parts if q.bounding_box()[4] >= mh.BACK + 1]
+    backing = plain + domes[0] + domes[1]
+
+    def standoff(lift):
+        lo, hi = 0.0, 1.0                                                  # bisect: first offset with no overlap
+        for _ in range(20):
+            mid = (lo + hi) / 2
+            lo, hi = (lo, mid) if overlap(backing, stood.translate([0, mid, lift])) < 1e-4 else (mid, hi)
+        return hi
+    seat, ride = standoff(0.0), standoff(2.0)                              # +2.0: between the top two recesses
+    front = sb[4] + seat                                                   # seated lid face
+    preload = front - ribs[0].bounding_box()[1]
+    print(f"      lock: seated {seat:.2f} off the plate, sliding {ride:.2f}: catch {ride - seat:.2f} mm; "
+          f"rib squeeze seated {preload:.2f}, passing the catch {preload + ride - seat:.2f} mm")
+    report("lock catch depth (domes in recesses)", 0.0, ride - seat, 0.15)
+    report("lock rib preload (holds the remote back, still dockable)", 0.0 if 0 <= preload <= 0.3 else 1.0)
+    report("ribs vs remote's buttons / sides (no overlap except the squeeze)",
+           overlap(ribs[0] + ribs[1], stood.translate([0, seat - preload - 0.01, 0])))
 
     for name in ("remote_bottom.stl", "remote_lid.stl", "button_cap.stl", "holder.stl"):
         for weld in (0, 1e-4, 1e-3):
