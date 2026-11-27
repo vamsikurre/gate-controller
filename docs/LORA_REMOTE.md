@@ -23,7 +23,7 @@ socket (the 2.4 GHz one goes on the XIAO's own U.FL: relay only, remotes don't u
 | D4 | 5 | LED red via 150 Ω (~8 mA) |
 | D5 | 6 | LED green via 220 Ω (~2-3 mA: green is 2-4x brighter than blue) |
 | D6 | 43 | LED blue via 47 Ω (~10 mA; flickers once at boot: harmless) |
-| GND | — | LED cathodes: the 61-238 has 6 separate pads (anode + cathode per colour); tie the three cathodes to GND. Pad map: datasheet page 2 drawing, chamfered corner = pin 1 |
+| GND | — | LED cathodes: the 5050 RGB has 6 pads (anode + cathode per colour, pad order varies by seller); tie the three cathodes to GND. Find each colour's pads with a multimeter on diode test (or a 3 V coin cell): it lights when red probe = anode. Resistors above are for the 61-238: retune by eye if one colour dominates |
 | BAT+ / BAT− | — | Protected 702030 LiPo, red to + (check twice: reversed kills the board) |
 
 D7–D10 stay free: D8–D10 are the LoRa module's SPI bus. The kit XIAOs come with pin
@@ -43,6 +43,9 @@ connector, held by its double-sided tape pad.
  │   battery     │
  └──USB-C────────┘
 ```
+
+Antenna: SMA jack through the end-wall hole, inner nut in its slot inside with two flats
+against the slot sides (so it can't turn), tighten the outer nut from outside.
 
 Slide switch: push the SS-12D00 into the printed pocket from inside, lever through the
 slot, pins facing into the case (a dab of glue is optional). Lid: snaps on (two

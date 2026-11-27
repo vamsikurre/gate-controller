@@ -102,6 +102,19 @@ def main():
         report(f"slide lever (position {pos:+d}) through slot", overlap(tub, lever), gap(tub, lever), 0.1)
     report("SS-12D00 body in its pocket", overlap(tub, body), gap(tub, body), 0.1)
 
+    # SMA jack: body hex inside in its slot (flats against the slot sides); outside: washers + nut
+    wall_in, wall_out = mc.SMA_WALL_IN + mc.SPACER, mc.SMA_WALL_IN + mc.SPACER + 2.0
+    def hexa(t):
+        return mf.CrossSection.circle(mc.SMA_NUT / 3 ** 0.5, 6).extrude(t).rotate([0, 90, 0])
+    washer = mf.Manifold.cylinder(mc.SMA_WASHERS, mc.SMA_WASHER_D / 2, mc.SMA_WASHER_D / 2, 64).rotate([0, 90, 0])
+    for name, part, x0 in (("body hex", hexa(mc.SMA_HEX_T), wall_in - mc.SMA_HEX_T - 0.05),
+                           ("washers", washer, wall_out + 0.05),
+                           ("outer nut", hexa(mc.SMA_NUT_T), wall_out + 0.05 + mc.SMA_WASHERS)):
+        p = part.translate([x0, mc.SMA_Y, mc.SMA_Z])
+        report(f"SMA {name} vs tub", overlap(tub, p), gap(tub, p), 0.04)
+        report(f"SMA {name} vs lid", overlap(lid_seated, p), gap(lid_seated, p), 0.3)
+    print(f"      SMA thread used by wall + washers + nut: {2.0 + mc.SMA_WASHERS + mc.SMA_NUT_T:.2f} mm")
+
     # assembled remote standing USB-end down in the holder, floor towards the back plate
     remote = tub + lid_seated
     rb = remote.bounding_box()                                             # (xmin, ymin, zmin, xmax, ymax, zmax)

@@ -40,7 +40,7 @@ STACK_L, STACK_W, STACK_H = 21.45, 17.8, 9.33
 # lip, lid USB-end plug) up; below it (floor, USB-C opening, SMA, switch slot) is unchanged.
 RAISE_Z, RAISE = 3.0, 0.0
 # parts -- ASSUMED from common listings; measure and fix:
-SWITCH_H = 5.0        # tactile switch height incl. actuator (6x6x5, Robu SKU 618182)
+SWITCH_H = 5.0        # tactile switch height incl. actuator (6x6x5, Robu SKU 618182; measured 6.02 x 4.98)
 CAP_HOLE = 6.4        # lid hole for the cap stem
 CAP_STEM = 6.0        # cap stem diameter (key-fob size)
 CAP_FLANGE = 7.5      # cap flange diameter (keeps it captive)
@@ -50,8 +50,9 @@ LED_HOLE = 3.0        # LED window (fill with hot glue = diffuser)
 SLOT_L, SLOT_H = 4.5, 2.2   # slide switch slot (lever 1.5 + 2 travel + clearance)
 SLOT_Z = 0.0
 PILLAR = 7.0          # square pillar under each switch
-# SS-12D00 slide switch (datasheet): body 8.5 (x) x 3.5 (z) x 3.5 deep, lever 1.5 sq, 2.0 travel
-SW_BODY_L, SW_BODY_H, SW_BODY_D = 8.5, 3.5, 3.5
+# SS-12D00 slide switch, measured: body 8.63 (x) x 3.73 (z) x 3.93 deep, lever tip 7.10 from
+# the pin side (3.17 out of the body: ~2.2 through the 1 mm wall); lever 1.5 sq, 2.0 travel (datasheet)
+SW_BODY_L, SW_BODY_H, SW_BODY_D = 8.63, 3.73, 3.93
 SW_CLEAR, SW_WALL = 0.15, 1.0
 # lid snap: bump on each side of the lid lip, groove in the tub wall (in the stretched section)
 SNAP_X = CUT_X + SPACER / 2      # centred in the new section
@@ -72,6 +73,12 @@ LUG_PAD = 3.0                               # inner pad behind the wall (strengt
 LUG_CHAMFER = 0.6
 SMA_HOLE = 6.8        # antenna jack hole (thread 6.35 mm + print shrink)
 SMA_Y, SMA_Z = 29.3, -2.2   # measured: hole centre in the source end wall (x 33.0-33.8)
+SMA_WALL_IN = 32.17   # end wall's inner face along the hole axis (source frame)
+SMA_NUT = 8.06        # measured across flats: jack body hex 7.99 (inside), loose nut 8.06 (outside)
+SMA_HEX_T = 2.0       # jack body hex thickness (assumed; the slot is 1 mm deeper anyway)
+SMA_NUT_T = 1.75      # measured: loose nut
+SMA_WASHERS = 1.5     # measured: flat 1.0 + star 0.5, both outside under the nut
+SMA_WASHER_D = 11.0   # washer OD (assumed, generous)
 # Floor vent pattern: sealed against moisture, kept as a RECESS_D deep decorative
 # pattern on the outside, and extended over the old pin-header slits (no headers on
 # the remote's XIAO, wires are soldered to the pads).
@@ -245,6 +252,12 @@ def build():
     tub += wall_patch(bot, z_from=-6.9, z_to=-1.5, z_profile=-1.3, clip=(-11.5, 22.0, -8.4, 25.8))
     # SMA bulkhead (1/4"-36, 6.35 mm thread): the source's 6.5 mm hole prints too tight
     tub -= mf.Manifold.cylinder(8.0, SMA_HOLE / 2, SMA_HOLE / 2, 64).rotate([0, 90, 0]).translate([29.0, SMA_Y, SMA_Z])
+    # jack body hex inside, flats against the slot sides (it can't turn while the outer one is tightened):
+    # the source's slot is 7.94 wide and the nut's lower corner hits the floor, so widen it
+    # and notch the floor 0.35 (1.6 left)
+    nw, nc = SMA_NUT + 0.4, SMA_NUT * 2 / 3 ** 0.5 + 0.4
+    tub -= cube(SMA_WALL_IN - SMA_HEX_T - 1.0, SMA_Y - nw / 2, SMA_Z - nc / 2,
+                SMA_WALL_IN, SMA_Y + nw / 2, SMA_Z + nc / 2)
     tub += lanyard_lug()
     # battery shelf: the source's post, raised to the top of the board stack
     tub += cube(POST[0], POST[1], FLOOR_Z - 0.1, POST[2], POST[3], BATT_Z0)
