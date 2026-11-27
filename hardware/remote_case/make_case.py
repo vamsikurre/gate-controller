@@ -8,7 +8,7 @@ controls in the new section:
   bottom: 2 pillars the tactile switches sit on, slide-switch slot in the side wall
 Also writes button_cap.stl (print 2): a flanged plunger that rides in the lid hole.
 
-Run:  pip install trimesh manifold3d shapely mapbox_earcut numpy
+Run:  pip install trimesh manifold3d shapely mapbox_earcut numpy pymeshlab
       python make_case.py
 Measure your real parts with calipers and edit the numbers below, then re-run.
 """
@@ -123,6 +123,56 @@ def solid_tm(m):
     t = max(t.split(only_watertight=False), key=lambda b: abs(b.volume))
     assert t.is_watertight and t.is_winding_consistent, "part is not a single printable solid"
     return t
+
+
+def print_clean(path):
+    """Booleans leave points a hair apart (stretch seams, lip relief, slot patch) that are fine
+    here but that print services weld into non-manifold edges and zero-width slits. Weld them,
+    drop the bad edges and stitch the slits (moves the surface < 0.001 mm); check_fit.py
+    verifies the result the way a print service reads it."""
+    import pymeshlab
+    ms = pymeshlab.MeshSet()
+    ms.load_new_mesh(str(path))
+    ms.meshing_merge_close_vertices(threshold=pymeshlab.PureValue(0.002))
+    ms.meshing_remove_duplicate_faces()
+    ms.meshing_remove_null_faces()
+    for _ in range(4):
+        ms.meshing_repair_non_manifold_edges(method=0)
+        ms.meshing_repair_non_manifold_vertices()
+        ms.meshing_snap_mismatched_borders(edgedistratio=0.05, unifyvertices=True)
+        ms.meshing_merge_close_vertices(threshold=pymeshlab.PureValue(0.002))
+        ms.meshing_remove_duplicate_faces()
+        ms.meshing_remove_null_faces()
+        ms.meshing_close_holes(maxholesize=100, selfintersection=False)
+    ms.save_current_mesh(str(path), binary=True)
+    t = trimesh.load(path)
+    assert t.is_watertight and t.is_winding_consistent, f"{path} repair failed"
+
+
+def fix_slivers(path):
+    """Zero-area triangles (a point lying on the opposite edge) survive print_clean; print
+    services drop them and then see open edges. Split the neighbour across the long edge at
+    that point and drop the sliver: same surface, nothing moves."""
+    t = trimesh.load(path, process=False)
+    V, inv = np.unique(np.asarray(t.vertices, np.float32), axis=0, return_inverse=True)
+    V = V.astype(float)
+    F = [list(f) for f in inv.ravel()[t.faces]]
+    for _ in range(200):
+        P = V[np.asarray(F)]
+        bad = np.where(np.linalg.norm(np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0]), axis=1) < 2e-6)[0]
+        if not len(bad):
+            break
+        i = int(bad[0])
+        f = F[i]
+        k = int(np.argmax([np.linalg.norm(V[f[(n + 1) % 3]] - V[f[n]]) for n in range(3)]))
+        p, q, m = f[k], f[(k + 1) % 3], f[(k + 2) % 3]          # m lies on edge p->q
+        j = next(j for j, g in enumerate(F)
+                 if j != i and any(g[r] == q and g[(r + 1) % 3] == p for r in range(3)))
+        d = F[j][(F[j].index(q) + 2) % 3]
+        F[j], F[i] = [q, m, d], [m, p, d]
+    else:
+        raise AssertionError(f"{path}: slivers left")
+    trimesh.Trimesh(V, np.asarray(F), process=False).export(path)
 
 
 def to_tm(m):
@@ -306,6 +356,10 @@ def build():
 
     bottom.export(HERE / "remote_bottom.stl")
     lid_out.export(HERE / "remote_lid.stl")
+    print_clean(HERE / "remote_bottom.stl")
+    print_clean(HERE / "remote_lid.stl")
+    fix_slivers(HERE / "remote_bottom.stl")
+    fix_slivers(HERE / "remote_lid.stl")
     solid_tm(cap).export(HERE / "button_cap.stl")
     return bottom, lid_out, pillar_top
 

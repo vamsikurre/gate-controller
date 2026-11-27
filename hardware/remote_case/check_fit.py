@@ -31,6 +31,24 @@ def gap(a, b):
     return a.min_gap(b, 5.0)
 
 
+def mesh_ok(name, weld):
+    """Read the STL the way print services do: merge identical (weld=0) or nearby vertices, drop
+    zero-area triangles, then count them and the edges not shared by exactly two triangles.
+    Both must be zero."""
+    t = trimesh.load(HERE / name, process=False)
+    v = np.asarray(t.vertices, np.float32)
+    _, inv = np.unique(np.round(v / weld) if weld else v, axis=0, return_inverse=True)
+    f = inv.ravel()[t.faces]
+    p = v.astype(float)[t.faces]
+    zero = np.linalg.norm(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), axis=1) < 2e-6
+    zero |= (f[:, 0] == f[:, 1]) | (f[:, 1] == f[:, 2]) | (f[:, 0] == f[:, 2])
+    degen = int(zero.sum())
+    f = f[~zero]
+    _, uses = np.unique(np.sort(np.vstack([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), axis=1),
+                        axis=0, return_counts=True)
+    return degen, int((uses != 2).sum())
+
+
 def box(x0, y0, z0, x1, y1, z1):
     return mf.Manifold.cube([x1 - x0, y1 - y0, z1 - z0]).translate([x0, y0, z0])
 
@@ -133,6 +151,13 @@ def main():
     print(f"      remote in holder: width {sb[3]-sb[0]:.1f} (pocket {mh.IN_W:.1f}), "
           f"thickness {sb[4]-sb[1]:.1f} (pocket {mh.IN_T:.1f})")
     report("remote in car holder (side clearances)", overlap(holder, stood), gap(holder, stood), 0.5)
+
+    for name in ("remote_bottom.stl", "remote_lid.stl", "button_cap.stl", "holder.stl"):
+        for weld in (0, 1e-4, 1e-3):
+            degen, bad = mesh_ok(name, weld)
+            ok &= degen == 0 and bad == 0
+            print(f"{'ok  ' if degen == bad == 0 else 'FAIL'}  {name} manifold when welded at {weld} mm: "
+                  f"{bad} bad edges, {degen} collapsed triangles")
 
     print("\nALL FITS OK" if ok else "\nFIT PROBLEMS ABOVE")
     return ok
