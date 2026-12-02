@@ -190,6 +190,8 @@ line, used by the LoRa relay to follow a move to its end:
 pos=<open|closed|partial|unknown> move=<opening|closing|none> result=<none|reached|stopped|timeout|obstructed> busy=<0|1>
 ```
 
+- After a partial open the gate reads `pos=partial` (status *Stopped*), so night
+  auto-close also closes a partly open gate.
 - `move` covers only moves this node started. A move by the original remote or
   the hand switch is not tracked; `pos` updates when the gate reaches an end
   switch. (Some gates press their end switch only for a moment, so leaving a

@@ -149,6 +149,19 @@ static void relay_pulse(int gpio, uint32_t duration_ms)
     ESP_LOGI(TAG, "Relay GPIO %d OFF", gpio);
 }
 
+/* The gate is leaving its end: forget the latched end until a switch is hit again,
+ * so a gate resting between the ends reads Stopped / pos=partial. */
+static void latch_partial(void)
+{
+    if (s_latched_position != GATE_POS_PARTIAL) {
+        s_latched_position = GATE_POS_PARTIAL;
+        ESP_LOGI(TAG, "Movement started, clearing latched position to PARTIAL");
+        if (s_position_cb) {
+            s_position_cb(s_latched_position);
+        }
+    }
+}
+
 /**
  * Start movement tracking — sets the target position and deadline.
  */
@@ -160,13 +173,7 @@ static void start_movement_tracking(gate_movement_t movement)
     s_timed_out = false;
     s_move_result = GATE_RESULT_NONE;
 
-    if (s_latched_position != GATE_POS_PARTIAL) {
-        s_latched_position = GATE_POS_PARTIAL;
-        ESP_LOGI(TAG, "Movement started, clearing latched position to PARTIAL");
-        if (s_position_cb) {
-            s_position_cb(s_latched_position);
-        }
-    }
+    latch_partial();
 
     ESP_LOGI(TAG, "Movement tracking: %s (timeout %d ms)",
              movement == GATE_MOVE_OPENING ? "OPENING" : "CLOSING",
@@ -309,8 +316,11 @@ static void gate_task(void *arg)
             s_stopped = false;
             s_obstructed = false;
 
-            /* Step 1: Pulse OPEN relay to start gate opening */
+            /* Step 1: Pulse OPEN relay to start gate opening. This phase is timed,
+             * not tracked, so mark the gate off its end here; otherwise it keeps
+             * reading Closed after the partial open. */
             s_state = GATE_STATE_PULSING;
+            latch_partial();
             relay_pulse(GPIO_RELAY_OPEN, cmd_to_pulse_ms(GATE_CMD_OPEN));
             notify_status();
 
@@ -857,7 +867,10 @@ static void position_monitor_task(void *arg)
             }
         }
         else if (raw_pos == GATE_POS_CLOSED) {
-            if (s_movement != GATE_MOVE_OPENING) {
+            /* The partial open's opening phase is timed, not tracked, and the gate
+             * can still touch the closed switch as it starts: treat it as opening. */
+            bool partial_opening = s_in_partial_sequence && s_last_cmd == GATE_CMD_PARTIAL_OPEN;
+            if (s_movement != GATE_MOVE_OPENING && !partial_opening) {
                 s_latched_position = GATE_POS_CLOSED;
             }
         }
