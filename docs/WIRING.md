@@ -7,6 +7,12 @@ Photos of the real installation are in [`../images/`](../images/).
 
 ## 1. Block diagram
 
+![Wiring diagram: BH900, buck converter, PC817 opto module and ESP32 relay board](../images/wiring_diagram.png)
+
+Every wire as installed: power (12V/GND → buck → relay board jack), commands (relays →
+OPEN / CLOSE / STOP), sensing (Hi / Lo / INFR → optocoupler → ESP32), all through the one
+CAT5. Wire colours in the drawing are for readability; the CAT5 pair colours are in §3.
+
 ```
       230 V mains
            │
@@ -168,4 +174,5 @@ Neither limit switch active → `GATE_POS_PARTIAL` (gate mid-travel).
 | `images/opto isolator.png` | PC817 4-channel module |
 | `images/voltage_regulator.jpg` | buck converter |
 | `images/motor_label.JPG` | JL-SD800 nameplate |
+| `images/wiring_diagram.png` | full wiring diagram (§1) |
 | `images/ESP32.jpeg` | ESP32-WROOM-32 module (FCC ID 2AC7Z-ESP-32) |
