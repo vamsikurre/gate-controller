@@ -25,10 +25,10 @@ LID = SRC / "lid_repaired_manifold.stl"   # made by repair_lid.py (source lid is
 # ---- tunables (mm) -----------------------------------------------------------
 CUT_X = 22.5          # straight section of both shells (checked: constant 21..24)
 SPACER = 20.0         # added length
-BTN_X = 7.5           # button row, measured from CUT_X (7.5: pillars clear the battery's end)
+BTN_X = 6.5           # button row, measured from CUT_X (pillars clear the battery's end by 0.5)
 BTN_DY = 5.0          # buttons at centre +/- this (flange must clear lid lips at ~+/-9.4)
 LED_X = 14.0          # LED window, from CUT_X
-SW_X = 14.0           # slide switch slot centre, from CUT_X
+SW_X = 15.5           # slide switch slot centre, from CUT_X (14 put the OPEN pillar in the switch's way in)
 # battery (measured 2026-11-25: 702030 with protection board): rides on top of the board
 # stack and the source's post (raised to match), USB end just clear of the rounded inner corners
 BATT_L, BATT_W, BATT_H = 30.5, 19.5, 6.89
@@ -49,17 +49,25 @@ CAP_PROUD = 1.2       # how far the cap sticks out above the lid
 LED_HOLE = 3.0        # LED window (fill with hot glue = diffuser)
 SLOT_L, SLOT_H = 4.5, 2.2   # slide switch slot (lever 1.5 + 2 travel + clearance)
 SLOT_Z = 0.0
-PILLAR = 7.0          # square pillar under each switch
+PILLAR = 8.0          # square pillar under each switch
+TACT_POCKET, TACT_RIM = 6.3, 0.8   # pillar-top rim locating the 6x6 switch (first prints: it slid around)
+TACT_LEG_W = 1.6                   # rim notches for the legs (at +/-2.25 on the x-facing sides) and wires
 # SS-12D00 slide switch, measured: body 8.63 (x) x 3.73 (z) x 3.93 deep, lever tip 7.10 from
 # the pin side (3.17 out of the body: ~2.2 through the 1 mm wall); lever 1.5 sq, 2.0 travel (datasheet)
 SW_BODY_L, SW_BODY_H, SW_BODY_D = 8.63, 3.73, 3.93
 SW_CLEAR, SW_WALL = 0.15, 1.0
 # lid snap: bump on each side of the lid lip, groove in the tub wall (in the stretched section)
 SNAP_X = CUT_X + SPACER / 2      # centred in the new section
-SNAP_LEN = 8.0
+SNAP_LEN = 14.0          # was 8: first prints (Zbotic PETG) had no felt click; x 25.5..39.5 clears the lip relief (< 25)
 SNAP_Z = 9.3 + RAISE             # lip spans z 8..11 (+RAISE) when seated
-BUMP_R, BUMP_OUT = 0.5, 0.45     # bump radius / how far it stands proud of the lip
-GROOVE_R = 0.55                  # groove centre 0.2 mm inside the cavity -> 0.35 deep, 0.65 wall left
+CORNER_X = 50.5         # antenna-end corner joint (stretched frame): x beyond this
+CORNER_FOOT_Z = 1.5      # end-wall footprint taken here (full wall, below the notch, above the SMA hole)
+CORNER_CUT_Z = 6.5       # lid cut flat here over that footprint (its outer edge reached 5.5-6.0)
+CORNER_GAP = 0.15        # grown wall stops this far under the lid
+BUMP_R, BUMP_OUT = 0.5, 0.55     # bump radius / how far it stands proud of the lip (0.45 printed too soft)
+GROOVE_R = 0.6                   # groove centre 0.2 mm inside the cavity -> 0.4 deep, 0.6 wall left
+CRUSH_X = (9.0,)                 # crush ribs on the lid lip, from SNAP_X: take up the ~0.2 mm side play (the lip is relieved for x < 25)
+CRUSH_W, CRUSH_OUT = 0.8, 0.22   # rib width (x) / proud of the lip: touches the wall (lip-wall gap 0.18-0.23)
 GROOVE_IN = 0.2
 LID_LIP_Y = (-11.13, 9.295)      # measured: lid lip outer faces (lid frame)
 TUB_IN_Y = (23.792, 44.628)      # measured: tub inner wall faces
@@ -121,6 +129,10 @@ def solid_tm(m):
     t = to_tm(m)
     t.merge_vertices()
     t = max(t.split(only_watertight=False), key=lambda b: abs(b.volume))
+    if not t.is_watertight:
+        # merging pinched two touching surfaces (manifold keeps them apart): export manifold's
+        # own topology instead; print_clean() welds it the way print services do
+        t = max(to_tm(m).split(only_watertight=False), key=lambda b: abs(b.volume))
     assert t.is_watertight and t.is_winding_consistent, "part is not a single printable solid"
     return t
 
@@ -136,13 +148,15 @@ def print_clean(path):
     ms.meshing_merge_close_vertices(threshold=pymeshlab.PureValue(0.002))
     ms.meshing_remove_duplicate_faces()
     ms.meshing_remove_null_faces()
-    for _ in range(4):
+    for _ in range(6):
         ms.meshing_repair_non_manifold_edges(method=0)
         ms.meshing_repair_non_manifold_vertices()
         ms.meshing_snap_mismatched_borders(edgedistratio=0.05, unifyvertices=True)
         ms.meshing_merge_close_vertices(threshold=pymeshlab.PureValue(0.002))
         ms.meshing_remove_duplicate_faces()
         ms.meshing_remove_null_faces()
+        ms.meshing_repair_non_manifold_edges(method=0)        # the welds above can pinch new ones
+        ms.meshing_repair_non_manifold_vertices()
         ms.meshing_close_holes(maxholesize=100, selfintersection=False)
     ms.save_current_mesh(str(path), binary=True)
     t = trimesh.load(path)
@@ -258,6 +272,20 @@ def lanyard_lug():
     return lug - hole
 
 
+def butt_corner(tub, lid):
+    """Antenna-end corner: the source's lid tongue sits in a notch in the end wall, and the
+    notch's outer lip and the tongue taper to 0-0.4 mm. Slicers drop that, so every print
+    had an L-shaped slit there. Make it a butt joint: over the end wall's own footprint
+    (taken below the notch) cut the lid off flat at CORNER_CUT_Z and grow the wall up to
+    CORNER_GAP under that cut, a plain seam like the rest of the lid's."""
+    shift = [0, BOT_CY - LID_CY, 0]
+    foot = (tub.slice(CORNER_FOOT_Z) ^ mf.CrossSection.square([30, 60]).translate([CORNER_X, 0])).offset(-0.05, mf.JoinType.Miter)   # 0.05 inside the wall faces: no coplanar seams
+    prism = lambda z0, z1: foot.extrude(z1 - z0).translate([0, 0, z0])
+    lid_a = lid.translate(shift) - prism(CORNER_FOOT_Z, CORNER_CUT_Z)
+    fill = prism(CORNER_FOOT_Z, CORNER_CUT_Z - CORNER_GAP)        # flat cuts only: clean booleans
+    return tub + fill, lid_a.translate([-v for v in shift])
+
+
 def wall_patch(mesh, z_from, z_to, z_profile, clip):
     """Solid outline of `mesh` at z_profile, clipped to (x0, y0, x1, y1), extruded over z."""
     from shapely.geometry import box as sbox
@@ -319,7 +347,10 @@ def build():
     pillar_top = LID_UNDER - CAP_FLANGE_T - SWITCH_H - 0.2
     for dy in (-BTN_DY, BTN_DY):
         x, y = CUT_X + BTN_X, BOT_CY + dy
-        sp += cube(x - PILLAR / 2, y - PILLAR / 2, FLOOR_Z - 0.1, x + PILLAR / 2, y + PILLAR / 2, pillar_top)
+        sp += cube(x - PILLAR / 2, y - PILLAR / 2, FLOOR_Z - 0.1, x + PILLAR / 2, y + PILLAR / 2, pillar_top + TACT_RIM)
+        sp -= cube(x - TACT_POCKET / 2, y - TACT_POCKET / 2, pillar_top, x + TACT_POCKET / 2, y + TACT_POCKET / 2, pillar_top + 1)
+        for ly in (-2.25, 2.25):
+            sp -= cube(x - PILLAR, y + ly - TACT_LEG_W / 2, pillar_top, x + PILLAR, y + ly + TACT_LEG_W / 2, pillar_top + 1)
     sx = CUT_X + SW_X
     # pocket around the switch body against the inner wall; open towards the inside (pins)
     y_in = TUB_IN_Y[1]
@@ -333,7 +364,6 @@ def build():
         sp -= rod(SNAP_X, y_face - into * GROOVE_IN, SNAP_Z, SNAP_LEN + 1.4, GROOVE_R)
     near, far = halves_mf(tub)
     bottom_m = near + sp + far
-    bottom = solid_tm(bottom_m)
 
     # lid spacer: button holes + LED window through the plate
     sp = spacer(section_profile(lid))
@@ -343,11 +373,16 @@ def build():
     # snap bumps on both sides of the lid lip
     for y_face, out in ((LID_LIP_Y[0], -1), (LID_LIP_Y[1], +1)):
         sp += rod(SNAP_X, y_face + out * (BUMP_OUT - BUMP_R), SNAP_Z, SNAP_LEN, BUMP_R)
+        for dx in CRUSH_X:                                       # vertical ribs over the lip height
+            y0, y1 = sorted((y_face - out * 0.5, y_face + out * CRUSH_OUT))
+            sp += cube(SNAP_X + dx - CRUSH_W / 2, y0, SNAP_Z - 1.0, SNAP_X + dx + CRUSH_W / 2, y1, SNAP_Z + 1.0)
     near, far = halves_mf(to_mf(lid))
     lid_m = near + sp + far
     # lip relief over the battery (lid frame): lip stays only above the battery + 0.4
     lid_m -= cube(BATT_X0 - 0.5, LID_CY - 12.0, LID_UNDER - 4.0, BATT_X0 + BATT_L + 0.5, LID_CY + 12.0,
                   BATT_Z0 + BATT_H + 0.4)
+    bottom_m, lid_m = butt_corner(bottom_m, lid_m)
+    bottom = solid_tm(bottom_m)
     lid_out = solid_tm(lid_m)
 
     # button cap: flange inside, stem through the plate, CAP_PROUD above
@@ -376,5 +411,6 @@ if __name__ == "__main__":
     bump_left, bump_right = LID_LIP_Y[0] - BUMP_OUT + shift, LID_LIP_Y[1] + BUMP_OUT + shift
     groove_left, groove_right = TUB_IN_Y[0] + GROOVE_IN - GROOVE_R, TUB_IN_Y[1] - GROOVE_IN + GROOVE_R
     assert groove_left < bump_left < TUB_IN_Y[0] and TUB_IN_Y[1] < bump_right < groove_right, (bump_left, bump_right)
-    assert groove_left > TUB_IN_Y[0] - 1.0 + 0.6 and groove_right < TUB_IN_Y[1] + 1.0 - 0.6   # >= 0.6 mm wall left
+    assert groove_left >= TUB_IN_Y[0] - 1.0 + 0.6 - 1e-6 and groove_right <= TUB_IN_Y[1] + 1.0 - 0.6 + 1e-6   # >= 0.6 mm wall left
+    assert SNAP_LEN + 1.4 < SPACER and max(abs(d) for d in CRUSH_X) + CRUSH_W / 2 < SPACER / 2   # all in the stretch
     print("bottom", np.round(b.extents, 1), "lid", np.round(l.extents, 1), "pillar top z", round(pt, 2))

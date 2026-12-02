@@ -119,6 +119,11 @@ def main():
                     sx + pos * 1.0 + lever_l / 2, y_in + 3.0, lever_l / 2)
         report(f"slide lever (position {pos:+d}) through slot", overlap(tub, lever), gap(tub, lever), 0.1)
     report("SS-12D00 body in its pocket", overlap(tub, body), gap(tub, body), 0.1)
+    # it goes in from the cavity side, lever first: the whole path (body + 4 mm pins) must be clear
+    # (first prints: the OPEN pillar stood 1.5 mm into it)
+    path = box(sx - mc.SW_BODY_L / 2, y_in - mc.SW_BODY_D - 10, mc.SLOT_Z - mc.SW_BODY_H / 2,
+               sx + mc.SW_BODY_L / 2, y_in - 0.3, mc.SLOT_Z + mc.SW_BODY_H / 2)
+    report("SS-12D00 slides into its pocket (path from the cavity)", overlap(tub, path), gap(tub, path), 0.1)
 
     # SMA jack: body hex inside in its slot (flats against the slot sides); outside: washers + nut
     wall_in, wall_out = mc.SMA_WALL_IN + mc.SPACER, mc.SMA_WALL_IN + mc.SPACER + 2.0
@@ -147,7 +152,7 @@ def main():
           f"thickness {sb[4]-sb[1]:.1f} (pocket {mh.IN_T:.1f})")
     plain = mh.build(lock=False)
     side = stood.translate([0, mh.CLEAR, 1.0])                               # lifted 1 mm, centred: measures the sides
-    report("remote in car holder (side clearances)", overlap(plain, side), gap(plain, side), 0.5)
+    report("remote in car holder (side clearances)", overlap(plain, side), gap(plain, side), 0.25)
 
     # click lock: how far off the back plate the remote sits seated (domes in the floor recesses)
     # and while sliding in (domes on the flat between recesses), and the front ribs' squeeze

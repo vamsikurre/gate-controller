@@ -19,7 +19,7 @@ HERE = Path(__file__).parent
 # remote, measured from remote_bottom.stl + remote_lid.stl (mm)
 REMOTE_W = 22.8          # across
 REMOTE_T = 21.7          # thickness, floor to lid top
-CLEAR = 0.6              # per side: slides in without rattling much
+CLEAR = 0.3              # per side (0.6 printed accurately and rattled: Zbotic PETG, 2026-12)
 
 WALL = 2.4               # side and front walls
 BACK = 3.0               # back plate (VHB side)
@@ -37,7 +37,7 @@ LOCK_Z = 21.74           # recess centre above the remote's USB end (10.77 - -10
 LOCK_DX = 4.24           # recesses at the width centre +/- this
 DOME_R, DOME_H = 1.0, 0.5   # sphere cap: 1.73 wide at the plate, sits ~0.3 into the 1.2 slot
 RIB_Z = 26.0             # rib height above the floor
-RIB_H = 1.05             # rib reach into the pocket: ~0.95 gap when seated + 0.1 preload.
+RIB_H = 0.42             # rib reach into the pocket: 2*CLEAR - 0.28 seated gap + 0.1 preload.
                          # Tuning knob: too stiff to dock -> sand the ribs / lower this; loose -> raise it
 
 IN_W = REMOTE_W + 2 * CLEAR
@@ -121,6 +121,9 @@ if __name__ == "__main__":
     m = h.to_mesh()
     t = trimesh.Trimesh(m.vert_properties[:, :3], m.tri_verts, process=False)
     t.export(HERE / "holder.stl")
+    from make_case import print_clean, fix_slivers          # same weld/sliver repair as the case
+    print_clean(HERE / "holder.stl")
+    fix_slivers(HERE / "holder.stl")
     ext = np.round(t.extents, 1)
     # self-check: remote fits with clearance, slot wider than a USB-C overmold
     assert IN_W > REMOTE_W and IN_T > REMOTE_T and SLOT_W >= 12.0
