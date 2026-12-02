@@ -48,7 +48,9 @@ board shows no COM port, install the CH340 or CP210x driver (whichever chip is o
 ## 4. gcc (host unit tests for `lora/main`)
 
 Install MinGW-w64 (for example `winget install BrechtSanders.WinLibs.POSIX.UCRT`) and put
-its `bin` folder on PATH. Then, from Git Bash:
+its `bin` folder on PATH (winget does this, but only for shells opened after the install;
+the folder is `%LOCALAPPDATA%\Microsoft\WinGet\Packages\BrechtSanders.WinLibs.POSIX.UCRT_*\mingw64\bin`).
+Then, from Git Bash:
 
 ```sh
 sh lora/test_host/run.sh
@@ -60,7 +62,7 @@ Python 3.13 (`winget install Python.Python.3.13`), in its own venv:
 
 ```powershell
 py -3.13 -m venv C:\venvs\gate_case
-C:\venvs\gate_case\Scripts\pip install trimesh==5.2.1 manifold3d==3.5.5 shapely==2.2.0 mapbox_earcut==2.1.0 numpy==2.5.5 pymeshlab==2025.7.post1 embreex==4.4.0.post1 rtree==1.4.1 scipy==1.18.1 matplotlib==3.11.2 pymeshfix==0.18.1
+C:\venvs\gate_case\Scripts\pip install trimesh==5.2.1 manifold3d==3.5.5 shapely==2.2.0 mapbox_earcut==2.1.0 numpy==2.5.5 pymeshlab==2025.7.post1 embreex==4.4.0.post1 rtree==1.4.1 scipy==1.18.1 matplotlib==3.11.2 pymeshfix==0.18.1 networkx==3.7
 ```
 
 - `embreex` makes ray casting about 100x faster (renders and probes take seconds).
