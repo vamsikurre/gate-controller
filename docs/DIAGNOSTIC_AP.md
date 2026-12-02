@@ -71,7 +71,9 @@ default 22:00–06:00, may cross midnight; the same time in both means all day) 
 saved settings are ever out of range, the gate falls back to the defaults (off).
 
 - The gate counts as open when it is fully or partly open and nothing is moving it.
-  Any movement (app, page, original remote, LoRa remote) restarts the count.
+  Any move this node makes (app, page, LoRa remote) restarts the count. A move by
+  the original remote or hand switch is not seen while it runs; the gate's
+  position updates when it reaches an end switch.
 - The count runs outside the window too: a gate left open since the evening
   closes as soon as the window starts.
 - The clock comes from the internet (RainMaker's time sync, India time). Until the
@@ -188,8 +190,10 @@ line, used by the LoRa relay to follow a move to its end:
 pos=<open|closed|partial|unknown> move=<opening|closing|none> result=<none|reached|stopped|timeout|obstructed> busy=<0|1>
 ```
 
-- `move` also covers moves started by the original remote or the hand switch
-  (detected once the gate has been off its limit switch for 300 ms).
+- `move` covers only moves this node started. A move by the original remote or
+  the hand switch is not tracked; `pos` updates when the gate reaches an end
+  switch. (Some gates press their end switch only for a moment, so leaving a
+  switch cannot be read as a move.)
 - `result` is how the last move ended; it stays until the next move starts, so a
   short obstruction is not missed. `none` while a move is in progress.
 - `busy=1` while the relay state machine is pulsing, cooling down or running a

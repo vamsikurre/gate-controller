@@ -838,11 +838,6 @@ static void position_monitor_task(void *arg)
     gate_position_t last_pos = GATE_POS_UNKNOWN;
     bool last_obstruction = gate_is_obstructed();
 
-    /* External-move detection (original remote, hand switch): last end the raw
-     * switches showed, and how long they have read PARTIAL since. */
-    gate_position_t last_end = read_raw_position();
-    uint32_t partial_ms = 0;
-
     ESP_LOGI(TAG, "Position monitor started — initial: %s, obstructed: %s",
              gate_get_position_string(), last_obstruction ? "YES" : "no");
 
@@ -865,19 +860,6 @@ static void position_monitor_task(void *arg)
             if (s_movement != GATE_MOVE_OPENING) {
                 s_latched_position = GATE_POS_CLOSED;
             }
-        }
-
-        /* --- 1b. Moves started outside this firmware --- */
-        partial_ms = raw_pos == GATE_POS_PARTIAL ? partial_ms + POSITION_POLL_MS : 0;
-        last_end = gate_track_last_end(last_end, raw_pos, s_movement, s_state != GATE_STATE_IDLE);
-        gate_movement_t ext = gate_external_move(last_end, raw_pos, partial_ms,
-                                                 s_movement, s_state != GATE_STATE_IDLE);
-        if (ext != GATE_MOVE_NONE) {
-            ESP_LOGI(TAG, "External move detected: %s",
-                     ext == GATE_MOVE_OPENING ? "OPENING" : "CLOSING");
-            start_movement_tracking(ext);
-            notify_status();
-            last_end = GATE_POS_PARTIAL;   /* fire once per departure */
         }
 
         /* --- 2. Position change detection --- */

@@ -1,18 +1,6 @@
 #include <stdio.h>
 #include "gate_logic.h"
 
-gate_movement_t gate_external_move(gate_position_t last_end, gate_position_t raw,
-                                   uint32_t partial_ms, gate_movement_t tracking, bool busy)
-{
-    if (raw != GATE_POS_PARTIAL || partial_ms < EXT_MOVE_DEBOUNCE_MS ||
-        tracking != GATE_MOVE_NONE || busy) {
-        return GATE_MOVE_NONE;
-    }
-    if (last_end == GATE_POS_CLOSED) return GATE_MOVE_OPENING;
-    if (last_end == GATE_POS_OPEN)   return GATE_MOVE_CLOSING;
-    return GATE_MOVE_NONE;
-}
-
 int gate_format_status(char *buf, size_t n, gate_position_t pos, gate_movement_t mv,
                        gate_move_result_t res, bool busy)
 {
@@ -21,14 +9,6 @@ int gate_format_status(char *buf, size_t n, gate_position_t pos, gate_movement_t
     static const char *const res_s[] = { "none", "reached", "stopped", "timeout", "obstructed" };
     return snprintf(buf, n, "pos=%s move=%s result=%s busy=%d\n",
                     pos_s[pos], mv_s[mv], res_s[res], busy ? 1 : 0);
-}
-
-gate_position_t gate_track_last_end(gate_position_t last_end, gate_position_t raw,
-                                    gate_movement_t tracking, bool busy)
-{
-    if (tracking != GATE_MOVE_NONE || busy) return GATE_POS_PARTIAL;
-    if (raw == GATE_POS_OPEN || raw == GATE_POS_CLOSED) return raw;
-    return last_end;
 }
 
 gate_movement_t gate_reported_move(gate_movement_t tracking, gate_state_t state)
