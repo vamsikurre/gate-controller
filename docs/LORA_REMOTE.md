@@ -161,6 +161,53 @@ while the gate moves stops it (from either remote). The slide switch picks the g
 A button held down (stuck, or squeezed in a pocket) does not keep transmitting:
 the remote ignores it and re-checks once a minute until it is released.
 
+## Test board (before building a remote)
+
+Prove the firmware on a perfboard stand-in before soldering anything into a case. The
+XIAO keeps its pin headers and plugs into **two 1×7 female headers**, with the
+Wio-SX1262 on top and the 860–930 MHz antenna on before it is powered. Same pins as
+[Remote wiring](#remote-wiring), no battery (USB powers it):
+
+| XIAO pin | Test board |
+|---|---|
+| D0 | OPEN tact switch → GND (diagonal legs; internal pull-up, no resistor) |
+| D1 | CLOSE tact switch → GND |
+| D2 | Slide switch middle pin; one outer pin → GND (GND side = front gate) |
+| D3 | **GND** via a jumper. Under 1 V reads as "no battery" and the remote carries on; left floating it can read as a flat battery (purple ×3, nothing sent) |
+| D4 / D5 / D6 | LED red / green / blue via 150 / 220 / 47 Ω, cathodes to GND |
+
+Optional: a 10k–100k trimmer between 3V3 and GND, wiper to D3, so the jumper picks GND or
+the trimmer. The firmware doubles the pin voltage: ~1.65–1.75 V at D3 gives purple ×1
+(low), below 1.65 V gives purple ×3 (cutoff). Tests the battery warnings without a LiPo.
+
+The 5050 LED is the part to tune the resistors on (by eye). Until it can be soldered, a
+5 mm common-cathode RGB LED tests all the logic; only the colour balance differs.
+
+**Setup.** Run the mock gate on the PC and point the relay's `GATE_IP` at `"<pc-ip>:8080"`
+with the same key (see [Relay](#relay)), real Wi-Fi details and random `REMOTE_KEYS` in
+`secrets.h`. Flash the relay, then `build_remote1` to the test board.
+
+**Checks** (the mock gate takes `--travel` seconds per move, 8 by default):
+
+| Do | Expect |
+|---|---|
+| OPEN | green ×1, then green ×2 |
+| Double-click OPEN | cyan ×2 (partial open) |
+| CLOSE | blue ×2 |
+| The other button while the gate moves | cyan ×2 (stopped) |
+| Flip the slide switch, press | relay log shows the other gate |
+| Mock gate with `--fail-move` | amber ×3 |
+| Stop the mock gate | red ×4 fast |
+| Unplug the relay | red, one long |
+| Hold a button down | no repeated sends; re-checks once a minute |
+| Hold OPEN + CLOSE 3 s | cyan, awake 60 s (flash it now) |
+| Trimmer down through 1.75 / 1.65 V | purple ×1, then purple ×3 |
+| Relay page | the remote's card: last press, RSSI/SNR, firmware; battery "no reading" with D3 grounded |
+
+The remote's USB serial drops whenever it deep-sleeps; hold OPEN + CLOSE to get it back
+for flashing. Then do the range test (`;sdkconfig.bench`, see [Build and
+flash](#build-and-flash)) with the test board before building the real remotes.
+
 ## Bench results
 
 Fill in after Task 6/8 hardware checks: range (RSSI/SNR at the road), battery
