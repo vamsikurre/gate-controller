@@ -1,7 +1,7 @@
 # ---------------------------------------------------------------
 # ESP RainMaker Gate Controller — sdkconfig.defaults
 # ---------------------------------------------------------------
-# Targeting: ESP-IDF v5.4 + ESP32-WROOM-32
+# Targeting: ESP-IDF v5.4.5 + ESP32-WROOM-32
 # ---------------------------------------------------------------
 
 # --- Flash & Partition ---
@@ -39,6 +39,12 @@ CONFIG_LWIP_MAX_SOCKETS=16
 # and the server answers "431 Header fields are too long". One scratch buffer
 # per server, so the extra RAM is paid once.
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=2048
+
+# --- IRAM ---
+# On ESP-IDF v5.4.5 the static IRAM overflowed by 312 bytes. Ring-buffer code
+# can live in flash because no ISR that uses it runs with the cache off
+# (CONFIG_UART_ISR_IN_IRAM is off). Keeps the Wi-Fi RX path in IRAM.
+CONFIG_RINGBUF_PLACE_FUNCTIONS_INTO_FLASH=y
 
 # --- Logging ---
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y

@@ -28,19 +28,38 @@ on the new one, so it remembers the project:
 %USERPROFILE%\.claude\projects\C--orbit-git-repos-gate-controller\
 ```
 
-## 3. ESP-IDF v5.4.4 (both firmwares)
+## 3. ESP-IDF v5.4.5 (both firmwares)
 
 Install with Espressif's **ESP-IDF Windows Installer** (dl.espressif.com/dl/esp-idf/).
-Pick v5.4.4 and install to `C:\esp\v5.4.4\esp-idf`. It brings its own Python, CMake,
+Pick v5.4.5 and install to `C:\esp\v5.4.5\esp-idf`. It brings its own Python, CMake,
 Ninja and the toolchains. Targets: `esp32` (gate controller, `firmware/`) and `esp32s3`
 (LoRa remote/relay, `lora/`). RadioLib 7.4.0 is fetched by the component manager on the
 first build.
 
+`export.ps1` uses whatever `python` is first on PATH and looks for the ESP-IDF venv
+made for that version (`%USERPROFILE%\.espressif\python_env\idf5.4_py3.XX_env`). If
+a newer Python was installed after ESP-IDF, it fails with *ESP-IDF Python virtual
+environment ... not found*. Put the venv the installer made first on PATH, in each new
+shell (check the folder name under `python_env`):
+
 ```powershell
-C:\esp\v5.4.4\esp-idf\export.ps1
-cd lora
+$env:IDF_PYTHON_ENV_PATH = "$env:USERPROFILE\.espressif\python_env\idf5.4_py3.13_env"
+$env:PATH = "$env:IDF_PYTHON_ENV_PATH\Scripts;$env:PATH"
+C:\esp\v5.4.5\esp-idf\export.ps1
+```
+
+Then build:
+
+```powershell
+cd firmware
+idf.py build
+cd ..\lora
 idf.py -B build_relay -D SDKCONFIG=build_relay/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.relay" build
 ```
+
+The gate controller's IRAM is about 99.6% full (`idf.py size`). If a build fails
+with *region `iram0_0_seg' overflowed*, the next thing to give up is
+`CONFIG_ESP_WIFI_RX_IRAM_OPT` in `firmware/sdkconfig.defaults` (about 17 KB).
 
 The XIAO ESP32S3 uses native USB, so no driver is needed. If the gate controller's relay
 board shows no COM port, install the CH340 or CP210x driver (whichever chip is on it).
