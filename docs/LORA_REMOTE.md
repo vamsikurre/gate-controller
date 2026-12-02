@@ -16,9 +16,9 @@ socket (the 2.4 GHz one goes on the XIAO's own U.FL: relay only, remotes don't u
 
 | XIAO pad | GPIO | Connect to |
 |---|---|---|
-| D0 | 1 | OPEN button → GND (diagonal legs of the 6×6 switch) |
-| D1 | 2 | CLOSE button → GND |
-| D2 | 3 | Slide switch middle pin; one outer pin → GND (GND side = **front** gate) |
+| D0 | 1 | OPEN button → GND (diagonal legs of the 6×6 switch). OPEN is the button nearer the slide switch, marked ◄\|► on the lid |
+| D1 | 2 | CLOSE button → GND (the other one, marked ►\|◄) |
+| D2 | 3 | Slide switch middle pin; one outer pin → GND (GND side = **front** gate). The wall is marked **F** (lever towards the USB-C end) and **B**: with the lever at F, the middle pin must beep to GND; if not, move GND to the other outer pin |
 | D3 | 4 | Battery divider midpoint: BAT+ → 220 kΩ → D3 → 220 kΩ → GND |
 | D4 | 5 | LED red via 150 Ω (~8 mA) |
 | D5 | 6 | LED green via 220 Ω (~2-3 mA: green is 2-4x brighter than blue) |
@@ -37,8 +37,9 @@ connector, held by its double-sided tape pad.
 ```
  lid, antenna end up          side wall
  ┌───────────────┐
- │  ( O )  ( C ) │  OPEN / CLOSE caps       ▭  slide switch (front/back)
  │       ◦       │  LED window
+ │  ( O )  ( C ) │  OPEN / CLOSE caps       B ▭ F  slide switch (back/front)
+ │  ◄|►    ►|◄   │  engraved symbols
  │   board +     │
  │   battery     │
  └──USB-C────────┘
@@ -46,6 +47,9 @@ connector, held by its double-sided tape pad.
 
 Antenna: SMA jack through the end-wall hole, inner nut in its slot inside with two flats
 against the slot sides (so it can't turn), tighten the outer nut from outside.
+
+LED: drop the 5050 face down into the square rim under the lid's LED window and glue it
+(hot glue also fills the window and diffuses the light).
 
 Slide switch: push the SS-12D00 into the printed pocket from inside, lever through the
 slot, pins facing into the case (a dab of glue is optional). Lid: snaps on (two

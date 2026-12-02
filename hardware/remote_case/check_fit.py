@@ -95,6 +95,11 @@ def main():
         report(f"6x6x5 switch on pillar y={y:.1f} vs tub", overlap(tub, tact), gap(tub, tact))
         report(f"6x6x5 switch y={y:.1f} vs lid", overlap(lid_seated, tact), gap(lid_seated, tact))
 
+    lx, ly, h = mc.CUT_X + mc.LED_X, mc.BOT_CY, 1.6
+    led = box(lx - 2.5, ly - 2.5, mc.LID_UNDER - h - 0.3, lx + 2.5, ly + 2.5, mc.LID_UNDER - 0.3)   # 0.3 below: measures the rim sides
+    report("5050 LED in its lid rim (sides)", overlap(lid_seated, led), gap(lid_seated, led), 0.1)
+    report("5050 LED vs tub", overlap(tub, led), gap(tub, led), 0.3)
+
     batt = box(mc.BATT_X0, mc.BOT_CY - mc.BATT_W / 2, mc.BATT_Z0,
                mc.BATT_X0 + mc.BATT_L, mc.BOT_CY + mc.BATT_W / 2, mc.BATT_Z0 + mc.BATT_H)
     r = 2.0                                                                # XIAO's rounded corners

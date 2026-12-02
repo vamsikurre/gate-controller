@@ -47,9 +47,12 @@ CAP_FLANGE = 7.5      # cap flange diameter (keeps it captive)
 CAP_FLANGE_T = 1.0
 CAP_PROUD = 1.2       # how far the cap sticks out above the lid
 LED_HOLE = 3.0        # LED window (fill with hot glue = diffuser)
+LED_POCKET, LED_RIM_T, LED_RIM_H = 5.3, 0.8, 1.2   # rim under the lid centring the 5050 LED (5.0 sq x 1.6) over the window
 SLOT_L, SLOT_H = 4.5, 2.2   # slide switch slot (lever 1.5 + 2 travel + clearance)
 SLOT_Z = 0.0
 PILLAR = 8.0          # square pillar under each switch
+RIB_TOP = -2.5        # pillar tied to its side wall from the floor up to here: stiffer corner, and the
+                      # ~12 mm of wall above stays free to flex for the lid snap (full height would lock it)
 TACT_POCKET, TACT_RIM = 6.3, 0.8   # pillar-top rim locating the 6x6 switch (first prints: it slid around)
 TACT_LEG_W = 1.6                   # rim notches for the legs (at +/-2.25 on the x-facing sides) and wires
 # SS-12D00 slide switch, measured: body 8.63 (x) x 3.73 (z) x 3.93 deep, lever tip 7.10 from
@@ -86,6 +89,14 @@ LUG_HOLE_OUT = 4.5                          # hole centre from the face: >= 1.5 
 LUG_HOLE = 4.0                              # key-ring wire / lanyard cord
 LUG_PAD = 3.0                               # inner pad behind the wall (strength), mm deep
 LUG_CHAMFER = 0.6
+# Engraved markings. OPEN is the button nearer the slide switch (+y), wire D0 to it.
+MARK_LID_D = 0.4         # lid symbols depth (2 layers; 1.6 of the 2.0 plate left)
+MARK_WALL_D = 0.3        # side-wall letters depth (>= 1.0 of the wall left, also on the ramp)
+DOOR_W, DOOR_H = 2.8, 3.6   # each triangle of the lift-door symbols (open <|>, close >|<)
+DOOR_X = BTN_X - CAP_HOLE / 2 - 0.8 - DOOR_H / 2   # under each button, towards the USB end
+SW_MARK_H = 2.8          # F / B letter cap height (bold stroke ~0.5)
+SW_MARK_DX = 2.0         # letter centres either side of the slot centre; F = USB-end lever position
+SW_MARK_Z = SLOT_H / 2 + SW_RECESS + 0.4 + SW_MARK_H / 2   # above the slot recess
 SMA_HOLE = 6.8        # antenna jack hole (thread 6.35 mm + print shrink)
 SMA_Y, SMA_Z = 29.3, -2.2   # measured: hole centre in the source end wall (x 33.0-33.8)
 SMA_WALL_IN = 32.17   # end wall's inner face along the hole axis (source frame)
@@ -115,6 +126,39 @@ POST = (13.3, 32.2, 19.0, 36.2)                       # source's post behind the
 # not used by the remote; the cut at CUT_X runs through it, so fill it
 SIDE_HOLE = (20.2, 24.3, -5.9, -3.8)
 BOT_CY, LID_CY = 34.2, -0.95          # shell centrelines in their own frames
+
+
+def door_symbol(opening, bar=0.8, gap=0.5):
+    """Lift-door symbol as 2D outlines (u across, v up): triangles pointing out from a bar
+    for open, in towards it for close."""
+    b, w, h = bar / 2 + gap, DOOR_W, DOOR_H
+    tri = [(b, -h / 2), (b + w, 0), (b, h / 2)] if opening else [(b + w, -h / 2), (b, 0), (b + w, h / 2)]
+    rect = [(-bar / 2, -h / 2), (bar / 2, -h / 2), (bar / 2, h / 2), (-bar / 2, h / 2)]
+    return [tri, [(-u, v) for u, v in tri], rect]
+
+
+def letter(ch, h):
+    """Bold letter outlines (u, v), cap height h, centred on the origin."""
+    from matplotlib.textpath import TextPath
+    from matplotlib.font_manager import FontProperties
+    tp = TextPath((0, 0), ch, size=1, prop=FontProperties(family="DejaVu Sans", weight="bold"))
+    polys = [np.asarray(q) for q in tp.to_polygons() if len(q) > 2]
+    lo, hi = np.min([q.min(0) for q in polys], 0), np.max([q.max(0) for q in polys], 0)
+    return [(q - (lo + hi) / 2) * (h / (hi - lo)[1]) for q in polys]
+
+
+def engrave(m, polys, to_xy, axis, depth):
+    """Cut 2D outlines `depth` deep into m's outer face at its max along axis (1 = +y, 2 = +z).
+    to_xy maps (u, v) to world (x, z) for axis 1, (x, y) for axis 2. Cutting `prism - m
+    shifted by -depth` keeps the depth even on the sloped ends of the thickened walls.
+    Returns (m, removed volume)."""
+    cs = mf.CrossSection([[to_xy(u, v) for u, v in q] for q in polys], mf.FillRule.EvenOdd)
+    hi = float(m.bounding_box()[3 + axis])
+    prism = cs.extrude(2.0)                       # from 0.9 under the face: walls are >= 1.0
+    prism = prism.translate([0, 0, hi - 0.9]) if axis == 2 else         prism.translate([0, 0, -hi - 1.1]).rotate([90, 0, 0])      # (x, z, t) -> (x, -t, z)
+    shift = [0, 0, 0]; shift[axis] = -depth
+    out = m - (prism - m.translate(shift))
+    return out, m.volume() - out.volume()
 
 
 def raised(t):
@@ -380,6 +424,8 @@ def build():
     for dy in (-BTN_DY, BTN_DY):
         x, y = CUT_X + BTN_X, BOT_CY + dy
         sp += cube(x - PILLAR / 2, y - PILLAR / 2, FLOOR_Z - 0.1, x + PILLAR / 2, y + PILLAR / 2, pillar_top + TACT_RIM)
+        wall = TUB_IN_Y[0] - 0.3 if dy < 0 else TUB_IN_Y[1] + 0.3     # 0.3 into the 1.0 wall
+        sp += cube(x - PILLAR / 2, min(y, wall), FLOOR_Z - 0.1, x + PILLAR / 2, max(y, wall), RIB_TOP)
         sp -= cube(x - TACT_POCKET / 2, y - TACT_POCKET / 2, pillar_top, x + TACT_POCKET / 2, y + TACT_POCKET / 2, pillar_top + 1)
         for ly in (-2.25, 2.25):
             sp -= cube(x - PILLAR, y + ly - TACT_LEG_W / 2, pillar_top, x + PILLAR, y + ly + TACT_LEG_W / 2, pillar_top + 1)
@@ -401,6 +447,9 @@ def build():
     sp = spacer(section_profile(lid))
     for dy in (-BTN_DY, BTN_DY):
         sp -= cyl(CAP_HOLE, LID_UNDER - 3, LID_TOP + 1, CUT_X + BTN_X, LID_CY + dy)
+    lx, o, i = CUT_X + LED_X, LED_POCKET / 2 + LED_RIM_T, LED_POCKET / 2
+    sp += cube(lx - o, LID_CY - o, LID_UNDER - LED_RIM_H, lx + o, LID_CY + o, LID_UNDER + 0.01)
+    sp -= cube(lx - i, LID_CY - i, LID_UNDER - LED_RIM_H - 0.1, lx + i, LID_CY + i, LID_UNDER)
     sp -= cyl(LED_HOLE, LID_UNDER - 3, LID_TOP + 1, CUT_X + LED_X, LID_CY)
     # snap bumps on both sides of the lid lip
     for y_face, out in ((LID_LIP_Y[0], -1), (LID_LIP_Y[1], +1)):
@@ -421,6 +470,15 @@ def build():
     bottom_m -= cube(sx - SLOT_L / 2, WALL_Y - 2, SLOT_Z - SLOT_H / 2,      # slot again: the band reaches into the wall
                      sx + SLOT_L / 2, WALL_Y + WALL_ADD + 1, SLOT_Z + SLOT_H / 2)
     bottom_m += lanyard_lug().translate([SPACER, 0, 0])   # wholly beyond CUT_X: far half
+    # markings. Lid read antenna end up: reader's right is -y, up is +x. Side wall read from
+    # outside: reader's right is -x, up is +z (F sits at the USB-end lever position).
+    vol = {}
+    for dy, opening in ((BTN_DY, True), (-BTN_DY, False)):
+        cx, cy = CUT_X + DOOR_X, LID_CY + dy
+        lid_m, vol[opening] = engrave(lid_m, door_symbol(opening), lambda u, v: (cx + v, cy - u), 2, MARK_LID_D)
+    for ch, dx in (("F", -SW_MARK_DX), ("B", SW_MARK_DX)):
+        cx = CUT_X + SW_X + dx
+        bottom_m, vol[ch] = engrave(bottom_m, letter(ch, SW_MARK_H), lambda u, v: (cx - u, SW_MARK_Z + v), 1, MARK_WALL_D)
     bottom = solid_tm(bottom_m)
     lid_out = solid_tm(lid_m)
 
@@ -435,11 +493,17 @@ def build():
     fix_slivers(HERE / "remote_bottom.stl")
     fix_slivers(HERE / "remote_lid.stl")
     solid_tm(cap).export(HERE / "button_cap.stl")
-    return bottom, lid_out, pillar_top
+    return bottom, lid_out, pillar_top, vol
 
 
 if __name__ == "__main__":
-    b, l, pt = build()
+    b, l, pt, vol = build()
+    # markings: full depth over their whole outline, i.e. they sit on solid outer faces
+    door_a = mf.CrossSection(door_symbol(True), mf.FillRule.EvenOdd).area()
+    for k, want in ((True, door_a * MARK_LID_D), (False, door_a * MARK_LID_D),
+                    ("F", mf.CrossSection(letter("F", SW_MARK_H), mf.FillRule.EvenOdd).area() * MARK_WALL_D),
+                    ("B", mf.CrossSection(letter("B", SW_MARK_H), mf.FillRule.EvenOdd).area() * MARK_WALL_D)):
+        assert abs(vol[k] - want) < 0.02 * want, (k, vol[k], want)
     # self-check: grew by SPACER, pillar leaves room for the switch + flange
     src_len = np.ptp(trimesh.load(BOTTOM).bounds[:, 0])
     above_lug = b.vertices[b.vertices[:, 2] > FLOOR_BOTTOM + LUG_T + 0.1]
