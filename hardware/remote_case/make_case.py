@@ -56,6 +56,13 @@ TACT_LEG_W = 1.6                   # rim notches for the legs (at +/-2.25 on the
 # the pin side (3.17 out of the body: ~2.2 through the 1 mm wall); lever 1.5 sq, 2.0 travel (datasheet)
 SW_BODY_L, SW_BODY_H, SW_BODY_D = 8.63, 3.73, 3.93
 SW_CLEAR, SW_WALL = 0.15, 1.0
+# Side walls: the source's are 1.0 mm (0.6 behind the snap groove). Grown outward by WALL_ADD
+# (lid plate widened to match) so nothing inside moves; ends, floor and lid top stay as they
+# were (USB-C plug depth, SMA thread, floor recesses the holder clicks into).
+WALL_ADD = 0.6           # 1.0 -> 1.6 mm: 4 lines at 0.4
+SIDE_X = (-8.0, 43.5)    # thickened run: past the USB-end lid plug, short of the antenna-end lid tongue (from x 44.5)
+SIDE_RAMP = 5.0          # back to the old face over this length at each end
+SW_RECESS = 1.5          # thick wall cut back to the old face this far around the switch slot: lever stays ~2.2 proud
 # lid snap: bump on each side of the lid lip, groove in the tub wall (in the stretched section)
 SNAP_X = CUT_X + SPACER / 2      # centred in the new section
 SNAP_LEN = 14.0          # was 8: first prints (Zbotic PETG) had no felt click; x 25.5..39.5 clears the lip relief (< 25)
@@ -286,6 +293,31 @@ def butt_corner(tub, lid):
     return tub + fill, lid_a.translate([-v for v in shift])
 
 
+def thicken_sides(bottom_m, lid_m):
+    """Grow the long side walls outward by WALL_ADD over SIDE_X, ramping back to the old face
+    over SIDE_RAMP at each end. The assembled outer envelope is convex (a hull): the band is
+    that hull swept along y, minus the hull eroded along y. Along the straight sides the tub
+    owns everything below the seam (LID_UNDER) and the lid everything above, so the band is
+    split there; the corners (lid plug at the USB end, lid tongue at the antenna end) are
+    left alone."""
+    shift = [0, BOT_CY - LID_CY, 0]
+    hull = (bottom_m + lid_m.translate(shift)).hull()
+    t, e, (xa, xb), r = WALL_ADD, 0.3, SIDE_X, SIDE_RAMP
+    xslab = lambda x0, x1: cube(x0, -100, -100, x1, 100, 100)
+    zcut = lambda z0, z1: cube(-100, -100, z0, 200, 100, z1)
+    # e past the floor and the lid top (trimmed flat below), e into the wall: no band face lies
+    # on one of the part's own faces (that left hairline slivers print_clean can't fix)
+    hz = mf.Manifold.batch_hull([hull.translate([0, 0, z]) for z in (-e, 0, e)])
+    mid = mf.Manifold.batch_hull([hz.translate([0, s, 0]) for s in (-t, t)]) ^ xslab(xa + r, xb - r)
+    outer = mf.Manifold.batch_hull([hz ^ xslab(xa, xb), mid])          # hull: straight ramps at the ends
+    inner = hz.translate([0, e, 0]) ^ hz.translate([0, -e, 0])          # side strips only: no film over the lid holes
+    band = (outer - inner) ^ xslab(xa, xb)
+    bottom_m = (bottom_m + (band ^ zcut(-100, LID_UNDER + e)))
+    bottom_m = bottom_m.trim_by_plane([0, 0, 1], FLOOR_BOTTOM).trim_by_plane([0, 0, -1], -LID_UNDER)
+    lid_m = (lid_m + (band ^ zcut(LID_UNDER, 100)).translate([-v for v in shift])).trim_by_plane([0, 0, -1], -LID_TOP)
+    return bottom_m, lid_m
+
+
 def wall_patch(mesh, z_from, z_to, z_profile, clip):
     """Solid outline of `mesh` at z_profile, clipped to (x0, y0, x1, y1), extruded over z."""
     from shapely.geometry import box as sbox
@@ -336,7 +368,7 @@ def build():
     nw, nc = SMA_NUT + 0.4, SMA_NUT * 2 / 3 ** 0.5 + 0.4
     tub -= cube(SMA_WALL_IN - SMA_HEX_T - 1.0, SMA_Y - nw / 2, SMA_Z - nc / 2,
                 SMA_WALL_IN, SMA_Y + nw / 2, SMA_Z + nc / 2)
-    tub += lanyard_lug()
+    # (the lanyard lug goes on after thicken_sides: it must not widen the outer envelope)
     # battery shelf: the source's post, raised to the top of the board stack
     tub += cube(POST[0], POST[1], FLOOR_Z - 0.1, POST[2], POST[3], BATT_Z0)
     tub = tub.trim_by_plane([0, 0, 1], FLOOR_BOTTOM)   # one flat underside, no micro-steps
@@ -382,6 +414,13 @@ def build():
     lid_m -= cube(BATT_X0 - 0.5, LID_CY - 12.0, LID_UNDER - 4.0, BATT_X0 + BATT_L + 0.5, LID_CY + 12.0,
                   BATT_Z0 + BATT_H + 0.4)
     bottom_m, lid_m = butt_corner(bottom_m, lid_m)
+    bottom_m, lid_m = thicken_sides(bottom_m, lid_m)
+    sx = CUT_X + SW_X
+    bottom_m -= cube(sx - SLOT_L / 2 - SW_RECESS, WALL_Y - 0.05, SLOT_Z - SLOT_H / 2 - SW_RECESS,
+                     sx + SLOT_L / 2 + SW_RECESS, WALL_Y + WALL_ADD + 1, SLOT_Z + SLOT_H / 2 + SW_RECESS)
+    bottom_m -= cube(sx - SLOT_L / 2, WALL_Y - 2, SLOT_Z - SLOT_H / 2,      # slot again: the band reaches into the wall
+                     sx + SLOT_L / 2, WALL_Y + WALL_ADD + 1, SLOT_Z + SLOT_H / 2)
+    bottom_m += lanyard_lug().translate([SPACER, 0, 0])   # wholly beyond CUT_X: far half
     bottom = solid_tm(bottom_m)
     lid_out = solid_tm(lid_m)
 

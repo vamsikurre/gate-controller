@@ -17,7 +17,7 @@ from pathlib import Path
 HERE = Path(__file__).parent
 
 # remote, measured from remote_bottom.stl + remote_lid.stl (mm)
-REMOTE_W = 22.8          # across
+REMOTE_W = 24.0          # across: 22.8 + 2 x make_case WALL_ADD (0.6)
 REMOTE_T = 21.7          # thickness, floor to lid top
 CLEAR = 0.3              # per side (0.6 printed accurately and rattled: Zbotic PETG, 2026-12)
 
