@@ -38,6 +38,7 @@
 #include "driver/gpio.h"
 #include "esp_log.h"
 #include "esp_system.h"
+#include "gate_logic.h"
 
 #include "app_priv.h"
 #include "app_gate.h"
@@ -71,6 +72,7 @@ static TickType_t       s_move_deadline = 0;
 static bool             s_obstructed  = false;
 static bool             s_timed_out   = false;
 static bool             s_stopped     = false;
+static gate_move_result_t s_move_result = GATE_RESULT_NONE;
 static bool             s_in_partial_sequence = false;
 static gate_position_t  s_latched_position = GATE_POS_UNKNOWN;
 
@@ -156,6 +158,7 @@ static void start_movement_tracking(gate_movement_t movement)
     s_move_deadline = xTaskGetTickCount() + pdMS_TO_TICKS(GATE_MOVE_TIMEOUT_MS);
     s_obstructed = false;
     s_timed_out = false;
+    s_move_result = GATE_RESULT_NONE;
 
     if (s_latched_position != GATE_POS_PARTIAL) {
         s_latched_position = GATE_POS_PARTIAL;
@@ -260,6 +263,7 @@ static void gate_task(void *arg)
                             /* Abort the movement tracking immediately */
                             cancel_movement_tracking();
                             s_stopped = true;
+                            s_move_result = GATE_RESULT_STOPPED;
                             interrupted_by_stop = true;
                             
                             /* Pulse physical STOP relay immediately */
@@ -350,11 +354,13 @@ static void gate_task(void *arg)
 
             if (obstructed) {
                 s_obstructed = true;
+                s_move_result = GATE_RESULT_OBSTRUCTED;
                 s_stopped = false;
             } else if (interrupted) {
                 /* STOP command received during opening phase: pulse physical STOP relay */
                 cancel_movement_tracking();
                 s_stopped = true;
+                s_move_result = GATE_RESULT_STOPPED;
                 s_obstructed = false;
                 s_last_cmd = GATE_CMD_STOP;
                 s_state = GATE_STATE_PULSING;
@@ -362,6 +368,7 @@ static void gate_task(void *arg)
             } else {
                 /* Delay successfully completed! Pulse physical STOP relay to hold the gate midway */
                 s_stopped = true;
+                s_move_result = GATE_RESULT_STOPPED;
                 s_obstructed = false;
                 s_last_cmd = GATE_CMD_STOP;
                 s_state = GATE_STATE_PULSING;
@@ -437,6 +444,7 @@ static void gate_task(void *arg)
                     ESP_LOGI(TAG, "STOP command received during cooldown! Processing immediately.");
                     cancel_movement_tracking();
                     s_stopped = true;
+                    s_move_result = GATE_RESULT_STOPPED;
                     s_obstructed = false;
                     s_timed_out = false;
                     s_last_cmd = GATE_CMD_STOP;
@@ -619,10 +627,12 @@ esp_err_t gate_command(gate_cmd_t cmd)
 
     if (cmd == GATE_CMD_STOP) {
         s_stopped = true;
+        s_move_result = GATE_RESULT_STOPPED;
         s_obstructed = false;
         s_timed_out = false;
         s_movement = GATE_MOVE_NONE;
     } else {
+        s_move_result = GATE_RESULT_NONE;
         s_stopped = false;
         s_obstructed = false;
         s_timed_out = false;
@@ -638,6 +648,11 @@ gate_state_t gate_get_state(void)
 gate_movement_t gate_get_movement(void)
 {
     return s_movement;
+}
+
+gate_move_result_t gate_get_move_result(void)
+{
+    return s_move_result;
 }
 
 const char *gate_get_status_string(void)
@@ -887,6 +902,7 @@ static void position_monitor_task(void *arg)
             if (!reached_target && current_obstruction) {
                 ESP_LOGW(TAG, "⚠ Obstruction detected during movement!");
                 s_obstructed = true;
+                s_move_result = GATE_RESULT_OBSTRUCTED;
                 s_movement = GATE_MOVE_NONE;
                 notify_status();
             }
@@ -896,12 +912,14 @@ static void position_monitor_task(void *arg)
                 ESP_LOGW(TAG, "⚠ Movement timeout — gate did not reach target in %d ms",
                          GATE_MOVE_TIMEOUT_MS);
                 s_stopped = true;
+                s_move_result = GATE_RESULT_TIMEOUT;
                 s_movement = GATE_MOVE_NONE;
                 notify_status();
             }
 
             /* If the gate successfully reached its end switch, clear any warning/stopped states */
             if (reached_target) {
+                s_move_result = GATE_RESULT_REACHED;
                 s_obstructed = false;
                 s_timed_out = false;
                 s_stopped = false;

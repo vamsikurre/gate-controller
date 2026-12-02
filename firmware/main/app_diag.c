@@ -39,6 +39,7 @@
 #include <stdlib.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <time.h>
 
 #include <esp_log.h>
 #include <esp_wifi.h>
@@ -60,6 +61,7 @@
 #include "app_diag.h"
 #include "app_gate.h"
 #include "app_priv.h"
+#include "gate_logic.h"
 
 static const char *TAG = "app_diag";
 
@@ -68,7 +70,9 @@ static const char *TAG = "app_diag";
 #define DIAG_NVS_PULSE_KEY "pulse_ms"
 #define DIAG_NVS_PART_KEY  "partial_ms"
 #define DIAG_NVS_HIDE_KEY  "ap_hidden"
+#define DIAG_NVS_LINK_KEY  "link_key"
 #define DIAG_NVS_MQTTRB_KEY "mqtt_reboots"
+#define DIAG_NVS_AC_KEY    "autoclose"   /* blob: autoclose_cfg_t */
 
 /* If Wi-Fi is up but RainMaker's MQTT session has been down this long, reboot.
  * Observed in the field: the node keeps its IP, esp-mqtt never recovers, and
@@ -428,6 +432,39 @@ static esp_err_t ap_hidden_save(bool hidden)
 }
 
 /* ---------------------------------------------------------------
+ * Direct-link key
+ * ---------------------------------------------------------------
+ * GET /go?c=open&k=<key> lets a phone home-screen shortcut work the gate in
+ * one tap. A bare GET would let any web page or link preview fire it, so the
+ * link carries a random per-node key (made once, kept in NVS). It adds no
+ * reach beyond the LAN page, which already has the buttons without a login.
+ * ponytail: no rotate button; erase NVS key "link_key" via OTA if a link leaks.
+ * --------------------------------------------------------------- */
+static char s_link_key[33];
+
+static void link_key_load(void)
+{
+    nvs_handle_t h;
+    size_t n = sizeof(s_link_key);
+    if (nvs_open(DIAG_NVS_NS, NVS_READWRITE, &h) != ESP_OK) {
+        return;    /* key stays empty, /go rejects everything */
+    }
+    if (nvs_get_str(h, DIAG_NVS_LINK_KEY, s_link_key, &n) != ESP_OK ||
+        strlen(s_link_key) != 32) {
+        uint8_t raw[16];
+        esp_fill_random(raw, sizeof(raw));
+        for (size_t i = 0; i < sizeof(raw); i++) {
+            snprintf(s_link_key + i * 2, 3, "%02x", raw[i]);
+        }
+        if (nvs_set_str(h, DIAG_NVS_LINK_KEY, s_link_key) != ESP_OK ||
+            nvs_commit(h) != ESP_OK) {
+            s_link_key[0] = '\0';    /* never hand out a key that dies on reboot */
+        }
+    }
+    nvs_close(h);
+}
+
+/* ---------------------------------------------------------------
  * Gate timing — mirrors what we pushed into app_gate, persisted here so
  * a tweak survives the next power cut. app_gate owns the real values and
  * clamps them; these are only what we last set and what we show.
@@ -472,6 +509,114 @@ static esp_err_t tuning_save(uint32_t pulse_ms, uint32_t partial_ms)
         gate_set_partial_delay(partial_ms);
     }
     return err;
+}
+
+/* ---------------------------------------------------------------
+ * Night auto-close
+ * ---------------------------------------------------------------
+ * A gate left open (fully or partly) and still for delay_min inside the
+ * window gets a CLOSE. The clock is RainMaker's SNTP time in its timezone;
+ * until it is set nothing is closed. The controller's own obstruction
+ * safeguard still guards the move, and after AUTOCLOSE_MAX_TRIES failed
+ * closes it leaves the gate alone until the next window (all-day window:
+ * until someone closes it).
+ * Off until switched on from the page: a gate that moves by itself is a
+ * per-gate decision.
+ * --------------------------------------------------------------- */
+#define AUTOCLOSE_TICK_S 5
+
+static autoclose_cfg_t s_ac_cfg = { false, 22 * 60, 6 * 60, 5 };
+static autoclose_state_t s_ac;
+static time_t s_ac_last;            /* wall time of the last auto-close, 0 = none */
+
+/* Also guards the stored copy: a bad blob (delay 0) would close the gate after 5 s. */
+static bool autoclose_cfg_valid(const autoclose_cfg_t *c)
+{
+    return c->start_min < 24 * 60 && c->end_min < 24 * 60 &&
+           c->delay_min >= 1 && c->delay_min <= 120;
+}
+
+static void autoclose_load(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(DIAG_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        autoclose_cfg_t c;
+        size_t n = sizeof(c);
+        if (nvs_get_blob(h, DIAG_NVS_AC_KEY, &c, &n) == ESP_OK && n == sizeof(c) &&
+            autoclose_cfg_valid(&c)) {
+            s_ac_cfg = c;
+        }
+        nvs_close(h);
+    }
+}
+
+static esp_err_t autoclose_save(const autoclose_cfg_t *c)
+{
+    if (!autoclose_cfg_valid(c)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(DIAG_NVS_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = nvs_set_blob(h, DIAG_NVS_AC_KEY, c, sizeof(*c));
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+    if (err == ESP_OK) {
+        s_ac_cfg = *c;
+        s_ac = (autoclose_state_t){0};      /* new rules, fresh count and tries */
+    }
+    return err;
+}
+
+/* Local minutes after midnight, or -1 while SNTP has not set the clock. */
+static int local_minutes(struct tm *out)
+{
+    time_t now = time(NULL);
+    if (now < 1700000000) {                 /* before 2023: never synced */
+        return -1;
+    }
+    struct tm t;
+    localtime_r(&now, &t);
+    if (out) {
+        *out = t;
+    }
+    return t.tm_hour * 60 + t.tm_min;
+}
+
+static void autoclose_tick(void *arg)
+{
+    bool still = gate_get_state() == GATE_STATE_IDLE &&
+                 gate_get_movement() == GATE_MOVE_NONE && !gate_is_obstructed();
+    gate_position_t pos = gate_get_position();
+    int now = local_minutes(NULL);
+    if (!autoclose_step(&s_ac, &s_ac_cfg, now, pos, still, AUTOCLOSE_TICK_S)) {
+        return;
+    }
+    esp_err_t err = gate_command(GATE_CMD_CLOSE);
+    s_ac_last = time(NULL);
+    ESP_LOGW(TAG, "Auto-close at %02d:%02d: gate %s for %u min, CLOSE (try %u of %d) -> %s",
+             now / 60, now % 60, gate_get_position_string(), s_ac_cfg.delay_min,
+             s_ac.tries, AUTOCLOSE_MAX_TRIES, esp_err_to_name(err));
+}
+
+static void fmt_hhmm(char *out, size_t n, int min)
+{
+    snprintf(out, n, "%02d:%02d", min / 60, min % 60);
+}
+
+/* "22:30" (from <input type=time>, URL-encoded) -> minutes, -1 if bad. */
+static int parse_hhmm(char *v)
+{
+    urldecode(v);
+    int h, m;
+    if (sscanf(v, "%d:%d", &h, &m) != 2 || h < 0 || h > 23 || m < 0 || m > 59) {
+        return -1;
+    }
+    return h * 60 + m;
 }
 
 /* ---------------------------------------------------------------
@@ -622,6 +767,13 @@ static esp_err_t root_get(httpd_req_t *req)
                    "<td><a href='http://" IPSTR "/'>" IPSTR "</a><br>"
                    "<a href='http://%s.local/'>%s.local</a></td></tr>",
               IP2STR(&ip.ip), IP2STR(&ip.ip), s_hostname, s_hostname);
+        if (s_link_key[0]) {
+            CHUNK_BIG(req, "<tr><td>One-tap links (save as home-screen shortcuts; "
+                       "anyone with one can work the gate)</td><td>"
+                       "<a href='http://" IPSTR "/go?c=open&amp;k=%s'>Open</a> &middot; "
+                       "<a href='http://" IPSTR "/go?c=close&amp;k=%s'>Close</a></td></tr>",
+                  IP2STR(&ip.ip), s_link_key, IP2STR(&ip.ip), s_link_key);
+        }
     }
     CHUNK(req, "<tr><td>RainMaker MQTT</td><td><b>%s</b></td></tr>",
           s_mqtt_connected ? "connected" : "NOT CONNECTED");
@@ -667,6 +819,52 @@ static esp_err_t root_get(httpd_req_t *req)
                "max=30000 value=%lu></label>", (unsigned long)s_partial_ms);
     httpd_resp_sendstr_chunk(req, "<button type=submit>Save timing</button></form>");
 
+    {
+        struct tm t;
+        char a[8], b[8];
+        int now = local_minutes(&t);
+        fmt_hhmm(a, sizeof(a), s_ac_cfg.start_min);
+        fmt_hhmm(b, sizeof(b), s_ac_cfg.end_min);
+        httpd_resp_sendstr_chunk(req, "<h3>Night auto-close</h3>"
+            "<p>Closes the gate if it is left open (fully or partly) and nobody moves it "
+            "for the set time inside the window. Start = end means all day. The gate "
+            "controller's obstruction safeguard still applies; after 3 failed closes "
+            "it gives up until the next window (all day: until someone closes the "
+            "gate).</p><table>");
+        if (now < 0) {
+            httpd_resp_sendstr_chunk(req, "<tr><td>Clock</td><td><b>not set yet</b> "
+                "(comes from the internet; auto-close waits for it)</td></tr>");
+        } else {
+            CHUNK(req, "<tr><td>Clock</td><td>%02d:%02d</td></tr>", t.tm_hour, t.tm_min);
+        }
+        const char *st = !s_ac_cfg.enabled ? "off" :
+                         now < 0 ? "waiting for clock" :
+                         !autoclose_in_window(now, s_ac_cfg.start_min, s_ac_cfg.end_min) ?
+                             "armed, outside the window" :
+                         s_ac.tries >= AUTOCLOSE_MAX_TRIES ? "<b>gave up</b> (close failed 3 times)" :
+                             "<b>active</b>";
+        CHUNK(req, "<tr><td>Auto-close</td><td>%s</td></tr>", st);
+        if (s_ac.open_s && s_ac_cfg.enabled) {
+            CHUNK(req, "<tr><td>Open and still for</td><td>%lum %lus</td></tr>",
+                  (unsigned long)(s_ac.open_s / 60), (unsigned long)(s_ac.open_s % 60));
+        }
+        if (s_ac_last) {
+            struct tm lt;
+            localtime_r(&s_ac_last, &lt);
+            CHUNK(req, "<tr><td>Last auto-close</td><td>%04d-%02d-%02d %02d:%02d</td></tr>",
+                  lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday, lt.tm_hour, lt.tm_min);
+        }
+        httpd_resp_sendstr_chunk(req, "</table><form method=post action=/autoclose>");
+        CHUNK(req, "<input type=hidden name=t value='%s'>", s_token);
+        CHUNK(req, "<label><input type=checkbox name=on value=1 style='width:auto'%s> "
+                   "Enabled</label>", s_ac_cfg.enabled ? " checked" : "");
+        CHUNK(req, "<label>From<input name=start type=time required value='%s'></label>"
+                   "<label>Until<input name=end type=time required value='%s'></label>", a, b);
+        CHUNK(req, "<label>Close after minutes open (1-120)<input name=delay type=number "
+                   "min=1 max=120 required value=%u></label>", s_ac_cfg.delay_min);
+        httpd_resp_sendstr_chunk(req, "<button type=submit>Save auto-close</button></form>");
+    }
+
     httpd_resp_sendstr_chunk(req, "<h3>Force Wi-Fi</h3>"
         "<p><a href='/scan'>Pick from the networks this node can see</a>, or type a "
         "hidden SSID here:</p><form method=post action=/wifi>");
@@ -701,6 +899,24 @@ static esp_err_t root_get(httpd_req_t *req)
     return ESP_OK;
 }
 
+/* Run c, then 303 back to "/" so a reload or restored tab never repeats it. */
+static esp_err_t run_cmd_and_redirect(httpd_req_t *req, const char *c)
+{
+    esp_err_t err = ESP_ERR_INVALID_ARG;
+    if (!strcmp(c, "open"))         err = gate_command(GATE_CMD_OPEN);
+    else if (!strcmp(c, "close"))   err = gate_command(GATE_CMD_CLOSE);
+    else if (!strcmp(c, "stop"))    err = gate_command(GATE_CMD_STOP);
+    else if (!strcmp(c, "partial")) err = gate_command(GATE_CMD_PARTIAL_OPEN);
+
+    /* Not req->uri: on /go it carries the link key, and the log is served at /log. */
+    ESP_LOGI(TAG, "Local command '%s' via %s -> %s", c,
+             strncmp(req->uri, "/go", 3) == 0 ? "/go" : "/cmd", esp_err_to_name(err));
+    httpd_resp_set_status(req, "303 See Other");
+    httpd_resp_set_hdr(req, "Location", "/");
+    httpd_resp_sendstr(req, err == ESP_OK ? "ok" : "rejected");
+    return ESP_OK;
+}
+
 static esp_err_t cmd_post(httpd_req_t *req)
 {
     char body[128], c[16] = {0};
@@ -709,18 +925,55 @@ static esp_err_t cmd_post(httpd_req_t *req)
         return ESP_FAIL;
     }
     httpd_query_key_value(body, "c", c, sizeof(c));
+    return run_cmd_and_redirect(req, c);
+}
 
-    esp_err_t err = ESP_ERR_INVALID_ARG;
-    if (!strcmp(c, "open"))         err = gate_command(GATE_CMD_OPEN);
-    else if (!strcmp(c, "close"))   err = gate_command(GATE_CMD_CLOSE);
-    else if (!strcmp(c, "stop"))    err = gate_command(GATE_CMD_STOP);
-    else if (!strcmp(c, "partial")) err = gate_command(GATE_CMD_PARTIAL_OPEN);
+static esp_err_t go_get(httpd_req_t *req)
+{
+    /* Chrome prerenders and prefetches likely URLs; those carry one of these.
+     * A speculative load must never move the gate. */
+    if (httpd_req_get_hdr_value_len(req, "Sec-Purpose") > 0 ||
+        httpd_req_get_hdr_value_len(req, "Purpose") > 0) {
+        httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "no prefetch");
+        return ESP_FAIL;
+    }
+    char q[96] = {0}, c[16] = {0}, k[sizeof(s_link_key)] = {0};
+    httpd_req_get_url_query_str(req, q, sizeof(q));
+    httpd_query_key_value(q, "c", c, sizeof(c));
+    httpd_query_key_value(q, "k", k, sizeof(k));
+    if (!s_link_key[0] || strcmp(k, s_link_key) != 0) {
+        ESP_LOGW(TAG, "Rejected /go: bad or missing key");
+        httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "bad key");
+        return ESP_FAIL;
+    }
+    return run_cmd_and_redirect(req, c);
+}
 
-    ESP_LOGI(TAG, "Local AP command '%s' -> %s", c, esp_err_to_name(err));
-    httpd_resp_set_status(req, "303 See Other");
-    httpd_resp_set_hdr(req, "Location", "/");
-    httpd_resp_sendstr(req, err == ESP_OK ? "ok" : "rejected");
-    return ESP_OK;
+/* Machine-readable gate state for the LoRa relay. Same key and prefetch guard
+ * as /go; read-only. Body format: gate_format_status() in gate_logic.h. */
+static esp_err_t status_get(httpd_req_t *req)
+{
+    if (httpd_req_get_hdr_value_len(req, "Sec-Purpose") > 0 ||
+        httpd_req_get_hdr_value_len(req, "Purpose") > 0) {
+        httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "no prefetch");
+        return ESP_FAIL;
+    }
+    char q[96] = {0}, k[sizeof(s_link_key)] = {0};
+    httpd_req_get_url_query_str(req, q, sizeof(q));
+    httpd_query_key_value(q, "k", k, sizeof(k));
+    if (!s_link_key[0] || strcmp(k, s_link_key) != 0) {
+        ESP_LOGW(TAG, "Rejected /status: bad or missing key");
+        httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "bad key");
+        return ESP_FAIL;
+    }
+    char body[80];
+    gate_state_t state = gate_get_state();
+    gate_format_status(body, sizeof(body), gate_get_position(),
+                       gate_reported_move(gate_get_movement(), state),
+                       gate_get_move_result(), state != GATE_STATE_IDLE);
+    httpd_resp_set_type(req, "text/plain");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(req, body);
 }
 
 static esp_err_t wifi_post(httpd_req_t *req)
@@ -858,6 +1111,45 @@ static esp_err_t tune_post(httpd_req_t *req)
               (unsigned long)s_pulse_ms, (unsigned long)s_partial_ms);
     } else if (err == ESP_ERR_INVALID_ARG) {
         httpd_resp_sendstr_chunk(req, "<p>Rejected: out of range.</p>");
+    } else {
+        CHUNK(req, "<p>Failed: %s</p>", esp_err_to_name(err));
+    }
+    httpd_resp_sendstr_chunk(req, "<p><a class=btn href='/'>Back</a></p>");
+    httpd_resp_sendstr_chunk(req, NULL);
+    return ESP_OK;
+}
+
+static esp_err_t autoclose_post(httpd_req_t *req)
+{
+    char body[200], on[4] = {0}, start[16] = {0}, end[16] = {0}, delay[8] = {0};
+    if (!body_ok(req, body, sizeof(body))) {
+        httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "bad token");
+        return ESP_FAIL;
+    }
+    httpd_query_key_value(body, "on", on, sizeof(on));
+    httpd_query_key_value(body, "start", start, sizeof(start));
+    httpd_query_key_value(body, "end", end, sizeof(end));
+    httpd_query_key_value(body, "delay", delay, sizeof(delay));
+
+    int a = parse_hhmm(start), b = parse_hhmm(end);
+    long d = strtol(delay, NULL, 10);
+    esp_err_t err = ESP_ERR_INVALID_ARG;
+    if (a >= 0 && b >= 0 && d >= 1 && d <= 120) {
+        autoclose_cfg_t c = { on[0] == '1', (uint16_t)a, (uint16_t)b, (uint16_t)d };
+        err = autoclose_save(&c);
+    }
+
+    send_page_head(req);
+    if (err == ESP_OK) {
+        char sa[8], sb[8];
+        fmt_hhmm(sa, sizeof(sa), s_ac_cfg.start_min);
+        fmt_hhmm(sb, sizeof(sb), s_ac_cfg.end_min);
+        ESP_LOGI(TAG, "Auto-close %s, %s-%s, after %u min", s_ac_cfg.enabled ? "ON" : "off",
+                 sa, sb, s_ac_cfg.delay_min);
+        CHUNK(req, "<p>Saved: auto-close <b>%s</b>, %s to %s, after %u min open.</p>",
+              s_ac_cfg.enabled ? "on" : "off", sa, sb, s_ac_cfg.delay_min);
+    } else if (err == ESP_ERR_INVALID_ARG) {
+        httpd_resp_sendstr_chunk(req, "<p>Rejected: times must be HH:MM, minutes 1-120.</p>");
     } else {
         CHUNK(req, "<p>Failed: %s</p>", esp_err_to_name(err));
     }
@@ -1105,7 +1397,9 @@ void diag_start(const char *name)
 
     ap_pass_load();
     ap_hidden_load();
+    link_key_load();
     tuning_load();
+    autoclose_load();
     token_init();
 
     slugify(s_node_name, (char *)s_ap_cfg.ap.ssid, sizeof(s_ap_cfg.ap.ssid), false);
@@ -1124,7 +1418,7 @@ void diag_start(const char *name)
 
     httpd_config_t hcfg = HTTPD_DEFAULT_CONFIG();
     hcfg.lru_purge_enable = true;
-    hcfg.max_uri_handlers = 10;
+    hcfg.max_uri_handlers = 12;
     /* esp_http_server reserves 3 more sockets on top of this, so the default 7
      * lays claim to the whole lwIP pool and leaves nothing for MQTT or the OTA
      * download - which is exactly how an OTA fails with ESP_ERR_HTTP_CONNECT.
@@ -1140,9 +1434,12 @@ void diag_start(const char *name)
         { .uri = "/scan",   .method = HTTP_GET,  .handler = scan_get },
         { .uri = "/log",    .method = HTTP_GET,  .handler = log_get },
         { .uri = "/cmd",    .method = HTTP_POST, .handler = cmd_post },
+        { .uri = "/go",     .method = HTTP_GET,  .handler = go_get },
+        { .uri = "/status", .method = HTTP_GET,  .handler = status_get },
         { .uri = "/wifi",   .method = HTTP_POST, .handler = wifi_post },
         { .uri = "/appass", .method = HTTP_POST, .handler = appass_post },
         { .uri = "/tune",   .method = HTTP_POST, .handler = tune_post },
+        { .uri = "/autoclose", .method = HTTP_POST, .handler = autoclose_post },
         { .uri = "/aphide", .method = HTTP_POST, .handler = aphide_post },
         { .uri = "/reboot", .method = HTTP_POST, .handler = reboot_post },
     };
@@ -1178,6 +1475,13 @@ void diag_start(const char *name)
     esp_timer_handle_t t;
     if (esp_timer_create(&targs, &t) == ESP_OK) {
         esp_timer_start_periodic(t, 30 * 1000000ULL);
+    }
+    const esp_timer_create_args_t acargs = {
+        .callback = autoclose_tick,
+        .name = "autoclose",
+    };
+    if (esp_timer_create(&acargs, &t) == ESP_OK) {
+        esp_timer_start_periodic(t, AUTOCLOSE_TICK_S * 1000000ULL);
     }
 
     ESP_LOGI(TAG, "Diagnostic AP up: SSID '%s' -> http://%s/ (password: %s)",

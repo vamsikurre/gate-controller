@@ -159,6 +159,18 @@ bool gate_is_obstructed(void);
  */
 bool gate_is_contact_open(void);
 
+/* How the most recent move ended. Latched until the next move starts, so a
+ * client polling /status cannot miss a short-lived obstruction or timeout. */
+typedef enum {
+    GATE_RESULT_NONE,        /* move in progress, or nothing since boot */
+    GATE_RESULT_REACHED,     /* limit switch for the target reached      */
+    GATE_RESULT_STOPPED,     /* STOP (command, or end of partial open)   */
+    GATE_RESULT_TIMEOUT,     /* target not reached within the timeout    */
+    GATE_RESULT_OBSTRUCTED,  /* obstruction signal during the move       */
+} gate_move_result_t;
+
+gate_move_result_t gate_get_move_result(void);
+
 /* ---------------------------------------------------------------
  * Callbacks — used by app_main.c to push updates to RainMaker
  *

@@ -1,0 +1,473 @@
+/*
+ * relay_main.c — LoRa relay near the gates.
+ *
+ * Radio task: answers HELLO with a fresh nonce, checks each CMD's nonce, hands
+ * fresh commands to that gate's task, and transmits whatever the gate tasks
+ * queue. Gate tasks (one per gate): read /status, decide (rl_decide), call /go,
+ * ACK the remote, then poll /status until the move ends and send FINAL to
+ * every remote waiting on that gate.
+ *
+ * Console (USB serial): `req <front|back> <open|close|partial>` runs a gate
+ * job as remote id 0 and logs the replies instead of transmitting — bench
+ * testing the gate side against lora/tools/mock_gate.py without a remote.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include "esp_console.h"
+#include "esp_event.h"
+#include "esp_http_client.h"
+#include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_netif_sntp.h"
+#include "esp_random.h"
+#include "esp_timer.h"
+#include "esp_system.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+#include "nvs_flash.h"
+#include "board.h"
+#include "proto.h"
+#include "radio.h"
+#include "relay_config.h"
+#include "relay_logic.h"
+#include "relay_web.h"
+
+static const char *TAG = "relay";
+
+#define NUM_REMOTES 2
+#define CONSOLE_RID 0
+
+typedef struct {               /* radio task -> gate task */
+    uint8_t rid, cmd;
+    uint8_t nonce[LR_NONCE_LEN];
+} gate_req_t;
+
+typedef struct {               /* gate task -> radio task */
+    uint8_t rid, stage, result;
+    uint8_t nonce[LR_NONCE_LEN];
+} reply_t;
+
+static QueueHandle_t s_gate_q[2];
+static QueueHandle_t s_tx_q;
+static rl_nonce_slot_t s_nonce[NUM_REMOTES];
+static uint8_t s_ack_pkt[NUM_REMOTES][LR_MAX_PKT];   /* last ACK per remote, for retries */
+static size_t s_ack_len[NUM_REMOTES];
+static uint8_t s_ack_nonce[NUM_REMOTES][LR_NONCE_LEN];
+static bool s_radio_ok;
+
+static uint64_t now_ms(void)
+{
+    return (uint64_t)esp_timer_get_time() / 1000;
+}
+
+/* This remote's current key, or false if unknown or disabled on the page. */
+static bool key_for(int rid, uint8_t out[LR_KEY_LEN])
+{
+    if (rid < 1 || rid > NUM_REMOTES) return false;
+    relay_cfg_t c;
+    cfg_get(&c);
+    if (!c.renabled[rid - 1]) return false;
+    memcpy(out, c.rkey[rid - 1], LR_KEY_LEN);
+    return true;
+}
+
+/* ------------------------------------------------------------------ HTTP */
+
+/* GET http://<ip><path>; no redirects. Fills body, returns HTTP status or -1. */
+static int http_get(int gate, const char *path, char *body, size_t cap)
+{
+    relay_cfg_t rc;
+    cfg_get(&rc);
+    char url[160];
+    snprintf(url, sizeof url, "http://%s%s", rc.gate_ip[gate], path);
+    esp_http_client_config_t cfg = {
+        .url = url,
+        .timeout_ms = HTTP_TIMEOUT_MS,
+        .disable_auto_redirect = true,
+    };
+    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    int status = -1;
+    if (esp_http_client_open(c, 0) == ESP_OK) {
+        esp_http_client_fetch_headers(c);
+        status = esp_http_client_get_status_code(c);
+        int n = esp_http_client_read(c, body, cap - 1);
+        body[n > 0 ? n : 0] = '\0';
+    }
+    esp_http_client_cleanup(c);
+    return status;
+}
+
+bool relay_gate_test(int gate, char *body, size_t cap)
+{
+    relay_cfg_t c;
+    cfg_get(&c);
+    char path[64];
+    snprintf(path, sizeof path, "/status?k=%s", c.gate_key[gate]);
+    return http_get(gate, path, body, cap) == 200;
+}
+
+static bool gate_status(int gate, gate_status_t *st)
+{
+    char body[96];
+    return relay_gate_test(gate, body, sizeof body) && rl_parse_status(body, st);
+}
+
+/* 1 = accepted, 0 = rejected (busy), -1 = unreachable */
+static int gate_go(int gate, rl_action_t act)
+{
+    static const char *const c[] = { [RL_ACT_OPEN] = "open", [RL_ACT_CLOSE] = "close",
+                                     [RL_ACT_PARTIAL] = "partial", [RL_ACT_STOP] = "stop" };
+    relay_cfg_t cfg;
+    cfg_get(&cfg);
+    char path[80], body[16];
+    snprintf(path, sizeof path, "/go?c=%s&k=%s", c[act], cfg.gate_key[gate]);
+    int status = http_get(gate, path, body, sizeof body);
+    ESP_LOGI(TAG, "gate %d /go c=%s -> %d %s", gate, c[act], status, status == 303 ? body : "");
+    if (status != 303) return -1;
+    return strncmp(body, "ok", 2) == 0 ? 1 : 0;
+}
+
+/* ------------------------------------------------------------------ gate tasks */
+
+static void reply(const uint8_t *nonce, uint8_t rid, lr_stage_t stage, lr_result_t res)
+{
+    reply_t r = { .rid = rid, .stage = stage, .result = res };
+    memcpy(r.nonce, nonce, LR_NONCE_LEN);
+    xQueueSend(s_tx_q, &r, portMAX_DELAY);
+}
+
+static void gate_task(void *arg)
+{
+    int gate = (int)(intptr_t)arg;
+    rl_job_t job = {0};
+
+    for (;;) {
+        gate_req_t req;
+        TickType_t wait = job.active ? pdMS_TO_TICKS(RELAY_POLL_MS) : portMAX_DELAY;
+        if (xQueueReceive(s_gate_q[gate], &req, wait) == pdTRUE) {
+            if (rl_job_joins(&job, (lr_cmd_t)req.cmd)) {      /* same command already running */
+                reply(req.nonce, req.rid, LR_STAGE_ACK, LR_RES_MOVING);
+                rl_job_add(&job, req.rid, req.nonce, now_ms(), (lr_cmd_t)req.cmd);
+                continue;
+            }
+            gate_status_t st;
+            if (!gate_status(gate, &st)) {
+                reply(req.nonce, req.rid, LR_STAGE_ACK, LR_RES_UNREACHABLE);
+                continue;
+            }
+            lr_result_t imm = LR_RES_MOVING;
+            rl_action_t act = rl_decide((lr_cmd_t)req.cmd, &st, &imm);
+            if (act == RL_ACT_NONE && imm != LR_RES_MOVING) {
+                reply(req.nonce, req.rid, LR_STAGE_FINAL, imm);       /* already there */
+                continue;
+            }
+            if (act != RL_ACT_NONE) {
+                int r = gate_go(gate, act);
+                if (r < 0) { reply(req.nonce, req.rid, LR_STAGE_ACK, LR_RES_UNREACHABLE); continue; }
+                if (r == 0) { reply(req.nonce, req.rid, LR_STAGE_ACK, LR_RES_BUSY); continue; }
+            }
+            reply(req.nonce, req.rid, LR_STAGE_ACK, LR_RES_MOVING);
+            rl_job_add(&job, req.rid, req.nonce, now_ms(), (lr_cmd_t)req.cmd);
+            continue;
+        }
+
+        /* poll the active job */
+        gate_status_t st;
+        lr_result_t fin;
+        bool done = gate_status(gate, &st) && rl_final(&st, &fin);
+        if (!done && now_ms() - job.started_ms >= RELAY_FINAL_TIMEOUT_MS) {
+            fin = LR_RES_FAULT;
+            done = true;
+        }
+        if (done) {
+            ESP_LOGI(TAG, "gate %d move over: result %d, telling %d remote(s)", gate, fin, job.n);
+            for (int i = 0; i < job.n; i++) {
+                reply(job.req[i].nonce, job.req[i].rid, LR_STAGE_FINAL, fin);
+            }
+            job.active = false;
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ radio task */
+
+static void send_reply(const reply_t *r)
+{
+    if (r->rid == CONSOLE_RID) {
+        ESP_LOGI(TAG, "[console] reply %s result %d", r->stage == LR_STAGE_ACK ? "ACK" : "FINAL", r->result);
+        return;
+    }
+    lr_msg_t m = { .type = LR_REPLY, .rid = r->rid, .stage = r->stage, .result = r->result };
+    memcpy(m.nonce, r->nonce, LR_NONCE_LEN);
+    if (r->stage == LR_STAGE_FINAL || r->result != LR_RES_MOVING) rec_result(r->rid, r->result);
+    /* remote reported an older settings version in its HELLO: send the wanted ones */
+    relay_cfg_t cfg;
+    remote_rec_t rec;
+    cfg_get(&cfg);
+    rec_get(r->rid, &rec);
+    const rm_settings_t *want = &cfg.rset[r->rid - 1];
+    if (want->ver != 0 && want->ver != rec.sver) {
+        m.sver = want->ver;
+        m.s_tx_dbm = want->tx_dbm;
+        m.s_dclick_ms = want->dclick_ms;
+    }
+    uint8_t key[LR_KEY_LEN];
+    if (!key_for(r->rid, key)) return;          /* disabled meanwhile */
+    uint8_t pkt[LR_MAX_PKT];
+    size_t n = lr_encode(&m, key, pkt);
+    if (!s_radio_ok) return;
+    radio_send(pkt, n);
+    /* keep the latest reply per remote: a retried CMD with this nonce gets it again */
+    int i = r->rid - 1;
+    memcpy(s_ack_pkt[i], pkt, n);
+    s_ack_len[i] = n;
+    memcpy(s_ack_nonce[i], r->nonce, LR_NONCE_LEN);
+}
+
+static void handle_packet(const uint8_t *buf, int len)
+{
+    int rid = lr_peek_rid(buf, len);
+    uint8_t key[LR_KEY_LEN];
+    lr_msg_t m;
+    if (!key_for(rid, key) || lr_decode(buf, len, key, &m) != LR_OK) {
+        ESP_LOGD(TAG, "dropped packet (rid %d)", rid);
+        return;
+    }
+    rl_nonce_slot_t *slot = &s_nonce[rid - 1];
+
+    if (m.type == LR_HELLO) {
+        rec_hello(rid, m.batt_mv, m.sver, m.fw, radio_rssi(), radio_snr());
+        lr_msg_t r = { .type = LR_NONCE, .rid = (uint8_t)rid };
+        memcpy(r.chal, m.chal, LR_NONCE_LEN);        /* binds this nonce to the remote's HELLO */
+        esp_fill_random(r.nonce, LR_NONCE_LEN);
+        rl_nonce_issue(slot, r.nonce, now_ms());
+        uint8_t pkt[LR_MAX_PKT];
+        radio_send(pkt, lr_encode(&r, key, pkt));
+        return;
+    }
+    if (m.type != LR_CMD) return;
+
+    switch (rl_nonce_check(slot, m.nonce, now_ms())) {
+    case RL_FRESH: {
+        ESP_LOGI(TAG, "remote %d: gate %d cmd %d", rid, m.gate, m.cmd);
+        rec_cmd(rid, m.gate, m.cmd);
+        gate_req_t g = { .rid = (uint8_t)rid, .cmd = m.cmd };
+        memcpy(g.nonce, m.nonce, LR_NONCE_LEN);
+        xQueueSend(s_gate_q[m.gate], &g, 0);
+        break;
+    }
+    case RL_DUPLICATE:
+        /* a retry: resend our reply if it is ready (gate task may still be on HTTP) */
+        if (s_ack_len[rid - 1] && memcmp(s_ack_nonce[rid - 1], m.nonce, LR_NONCE_LEN) == 0) {
+            radio_send(s_ack_pkt[rid - 1], s_ack_len[rid - 1]);
+        }
+        break;
+    case RL_REJECT:
+        ESP_LOGW(TAG, "remote %d: stale or unknown nonce, ignored", rid);
+        break;
+    }
+}
+
+static void radio_task(void *arg)
+{
+    uint8_t buf[LR_MAX_PKT + 8];
+    for (;;) {
+        if (s_radio_ok) {
+            int n = radio_recv(buf, sizeof buf, 50);
+            if (n > 0) handle_packet(buf, n);
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(50));
+        }
+        reply_t r;
+        while (xQueueReceive(s_tx_q, &r, 0) == pdTRUE) send_reply(&r);
+    }
+}
+
+/* ------------------------------------------------------------------ Wi-Fi + console */
+
+/* House Wi-Fi with a fallback hotspot: no IP for 60 s -> also run AP "LoRa-Relay"
+ * (password = page password) so the page can fix the Wi-Fi settings. While the AP
+ * is up the STA retries only every 30 s: a connect attempt scans channels and would
+ * keep dropping phones on the AP. */
+#define AP_SSID        "LoRa-Relay"
+#define FALLBACK_US    (60LL * 1000 * 1000)
+#define AP_RETRY_US    (30LL * 1000 * 1000)
+
+static volatile bool s_connected, s_ap_on;
+static bool s_sntp_started;
+static esp_timer_handle_t s_fallback_timer, s_retry_timer;
+
+bool relay_wifi_connected(void) { return s_connected; }
+bool relay_ap_active(void) { return s_ap_on; }
+
+static void ap_on(void)
+{
+    if (s_ap_on) return;
+    wifi_config_t ap = {0};
+    strcpy((char *)ap.ap.ssid, AP_SSID);
+    ap.ap.ssid_len = strlen(AP_SSID);
+    strncpy((char *)ap.ap.password, cfg_page_pass(), sizeof ap.ap.password - 1);
+    ap.ap.authmode = WIFI_AUTH_WPA2_PSK;
+    ap.ap.max_connection = 2;
+    ap.ap.channel = 1;
+    size_t pl = strlen(cfg_page_pass());
+    if (pl < 8 || pl > 63) {
+        ESP_LOGE(TAG, "RELAY_PAGE_PASS must be 8-63 chars: no hotspot (it would be open)");
+        return;
+    }
+    if (esp_wifi_set_mode(WIFI_MODE_APSTA) != ESP_OK || esp_wifi_set_config(WIFI_IF_AP, &ap) != ESP_OK) {
+        ESP_LOGE(TAG, "hotspot setup failed");
+        esp_wifi_set_mode(WIFI_MODE_STA);
+        return;
+    }
+    s_ap_on = true;
+    esp_timer_start_periodic(s_retry_timer, AP_RETRY_US);
+    ESP_LOGW(TAG, "no Wi-Fi: hotspot %s up, page at http://192.168.4.1/", AP_SSID);
+}
+
+static void ap_off(void)
+{
+    if (!s_ap_on) return;
+    esp_timer_stop(s_retry_timer);
+    esp_wifi_set_mode(WIFI_MODE_STA);
+    s_ap_on = false;
+    ESP_LOGI(TAG, "Wi-Fi back: hotspot off");
+}
+
+static void fallback_cb(void *arg)
+{
+    if (!s_connected) ap_on();
+}
+
+static void retry_cb(void *arg)
+{
+    if (!s_connected) esp_wifi_connect();
+}
+
+static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
+        esp_wifi_connect();
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        s_connected = false;
+        if (!s_ap_on) {
+            esp_wifi_connect();
+            if (!esp_timer_is_active(s_fallback_timer)) esp_timer_start_once(s_fallback_timer, FALLBACK_US);
+        }
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        ESP_LOGI(TAG, "Wi-Fi up: " IPSTR, IP2STR(&((ip_event_got_ip_t *)data)->ip_info.ip));
+        s_connected = true;
+        esp_timer_stop(s_fallback_timer);
+        ap_off();
+        if (!s_sntp_started) {
+            esp_sntp_config_t sc = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+            esp_netif_sntp_init(&sc);
+            s_sntp_started = true;
+        }
+    }
+}
+
+static void wifi_start(void)
+{
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    esp_netif_create_default_wifi_sta();
+    esp_netif_create_default_wifi_ap();
+    wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&init));
+    esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, NULL);
+    esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event, NULL);
+    const esp_timer_create_args_t fa = { .callback = fallback_cb, .name = "wifi_fallback" };
+    const esp_timer_create_args_t ra = { .callback = retry_cb, .name = "wifi_retry" };
+    esp_timer_create(&fa, &s_fallback_timer);
+    esp_timer_create(&ra, &s_retry_timer);
+
+    relay_cfg_t c;
+    cfg_get(&c);
+    wifi_config_t wc = {0};
+    strncpy((char *)wc.sta.ssid, c.wifi_ssid, sizeof wc.sta.ssid);
+    strncpy((char *)wc.sta.password, c.wifi_pass, sizeof wc.sta.password);
+    esp_wifi_set_mode(WIFI_MODE_STA);
+    esp_wifi_set_config(WIFI_IF_STA, &wc);
+    esp_wifi_set_ps(WIFI_PS_NONE);       /* mains powered: keep HTTP latency low */
+    ESP_ERROR_CHECK(esp_wifi_start());
+    esp_timer_start_once(s_fallback_timer, FALLBACK_US);
+
+    setenv("TZ", "IST-5:30", 1);
+    tzset();
+}
+
+static int console_req(int argc, char **argv)
+{
+    static const char *const cmds[] = { "open", "close", "partial" };
+    if (argc != 3) { printf("usage: req <front|back> <open|close|partial>\n"); return 1; }
+    int gate = strcmp(argv[1], "back") == 0 ? LR_GATE_BACK : LR_GATE_FRONT;
+    for (int c = 0; c < 3; c++) {
+        if (strcmp(argv[2], cmds[c]) == 0) {
+            gate_req_t g = { .rid = CONSOLE_RID, .cmd = (uint8_t)c };
+            xQueueSend(s_gate_q[gate], &g, 0);
+            return 0;
+        }
+    }
+    printf("unknown command\n");
+    return 1;
+}
+
+static int console_config(int argc, char **argv)
+{
+    if (argc == 2 && strcmp(argv[1], "reset") == 0) {
+        cfg_reset();
+        printf("settings back to secrets.h, rebooting\n");
+        esp_restart();
+    }
+    printf("usage: config reset\n");
+    return 1;
+}
+
+static void console_start(void)
+{
+    esp_console_repl_t *repl = NULL;
+    esp_console_repl_config_t rc = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
+    rc.prompt = "relay>";
+    esp_console_dev_usb_serial_jtag_config_t dc = ESP_CONSOLE_DEV_USB_SERIAL_JTAG_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_console_new_repl_usb_serial_jtag(&dc, &rc, &repl));
+    const esp_console_cmd_t cmd = { .command = "req", .help = "req <front|back> <open|close|partial>",
+                                    .func = console_req };
+    esp_console_cmd_register(&cmd);
+    const esp_console_cmd_t cfgcmd = { .command = "config", .help = "config reset: back to secrets.h",
+                                       .func = console_config };
+    esp_console_cmd_register(&cfgcmd);
+    ESP_ERROR_CHECK(esp_console_start_repl(repl));
+}
+
+void relay_main(void)
+{
+    esp_err_t e = nvs_flash_init();
+    if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        nvs_flash_erase();
+        nvs_flash_init();
+    }
+    cfg_init();
+    wifi_start();
+    web_start();
+    s_radio_ok = radio_init();
+    if (!s_radio_ok) {
+        ESP_LOGE(TAG, "radio init failed; console still works");
+    } else {
+        relay_cfg_t c;
+        cfg_get(&c);
+        if (!radio_set_power(c.tx_dbm)) ESP_LOGW(TAG, "TX power %d dBm not accepted", c.tx_dbm);
+    }
+
+    s_tx_q = xQueueCreate(8, sizeof(reply_t));
+    for (int g = 0; g < 2; g++) {
+        s_gate_q[g] = xQueueCreate(4, sizeof(gate_req_t));
+        xTaskCreate(gate_task, g ? "gate_back" : "gate_front", 6144, (void *)(intptr_t)g, 5, NULL);
+    }
+    xTaskCreate(radio_task, "radio", 4096, NULL, 6, NULL);
+    console_start();
+}

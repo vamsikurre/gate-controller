@@ -64,6 +64,29 @@ button is "pressed") and partial delay (how far the gate travels before the
 partial-open sequence sends STOP). Saved on the device, so a tweak survives the
 next power cut. Ranges are 100–2000 ms and 500–30000 ms.
 
+**Night auto-close** — closes a gate someone forgot. **Off** until you tick
+*Enabled* (set it on each gate separately). Settings: window (*From* / *Until*,
+default 22:00–06:00, may cross midnight; the same time in both means all day) and
+*Close after minutes open* (default 5, 1–120). Saved on the device; if the
+saved settings are ever out of range, the gate falls back to the defaults (off).
+
+- The gate counts as open when it is fully or partly open and nothing is moving it.
+  Any move this node makes (app, page, LoRa remote) restarts the count. A move by
+  the original remote or hand switch is not seen while it runs; the gate's
+  position updates when it reaches an end switch.
+- The count runs outside the window too: a gate left open since the evening
+  closes as soon as the window starts.
+- The clock comes from the internet (RainMaker's time sync, India time). Until the
+  node has synced once since boot, the page shows *Clock: not set yet* and
+  nothing auto-closes.
+- The close goes through the gate controller as normal, so its obstruction
+  safeguard still applies. If a close fails 3 times (obstruction or timeout),
+  the page shows *gave up* and the gate is left open until the next window or
+  until someone closes it. With an all-day window (*From* = *Until*) there is
+  no next window, so it stays open until someone closes it.
+- Each auto-close is in the log (`Auto-close at 23:05: …`) and the page shows
+  the last one.
+
 **Connection**
 
 | Field | Read it as |
@@ -143,6 +166,39 @@ There is no password on the LAN side — anyone already on your Wi-Fi can open
 the gate from a browser. That is the same trust boundary as the RainMaker app
 on a phone that is signed in, but worth knowing before you hand out the guest
 Wi-Fi password.
+
+### One-tap links
+
+The status page lists **One-tap links** (Open, Close) of the form
+`http://<ip>/go?c=open&k=<key>`. Save them as phone home-screen shortcuts and one
+tap works the gate, no page in between.
+
+- `k` is a random 32-hex key made on first boot and kept in NVS (`diag/link_key`),
+  so a web page or link preview that guesses `/go?c=open` gets a 403.
+- Requests carrying `Sec-Purpose` / `Purpose` (browser prefetch / prerender) are
+  refused, so the browser guessing ahead cannot move the gate.
+- The reply is a 303 to `/`, so reloading or restoring the tab does not repeat it.
+- Anyone holding a link can work that gate from your LAN. There is no rotate
+  button: if a link leaks, erasing `diag/link_key` makes a new key on next boot.
+
+### Machine-readable status
+
+`http://<ip>/status?k=<key>` (same key as `/go`, read-only) returns one plain-text
+line, used by the LoRa relay to follow a move to its end:
+
+```
+pos=<open|closed|partial|unknown> move=<opening|closing|none> result=<none|reached|stopped|timeout|obstructed> busy=<0|1>
+```
+
+- `move` covers only moves this node started. A move by the original remote or
+  the hand switch is not tracked; `pos` updates when the gate reaches an end
+  switch. (Some gates press their end switch only for a moment, so leaving a
+  switch cannot be read as a move.)
+- `result` is how the last move ended; it stays until the next move starts, so a
+  short obstruction is not missed. `none` while a move is in progress.
+- `busy=1` while the relay state machine is pulsing, cooling down or running a
+  partial open (including its close-first phase): wait for `busy=0 move=none`.
+- A wrong or missing key gets a 403.
 
 ---
 
