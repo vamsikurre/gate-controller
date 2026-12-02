@@ -64,6 +64,27 @@ button is "pressed") and partial delay (how far the gate travels before the
 partial-open sequence sends STOP). Saved on the device, so a tweak survives the
 next power cut. Ranges are 100–2000 ms and 500–30000 ms.
 
+**Night auto-close** — closes a gate someone forgot. **Off** until you tick
+*Enabled* (set it on each gate separately). Settings: window (*From* / *Until*,
+default 22:00–06:00, may cross midnight; the same time in both means all day) and
+*Close after minutes open* (default 5, 1–120). Saved on the device; if the
+saved settings are ever out of range, the gate falls back to the defaults (off).
+
+- The gate counts as open when it is fully or partly open and nothing is moving it.
+  Any movement (app, page, original remote, LoRa remote) restarts the count.
+- The count runs outside the window too: a gate left open since the evening
+  closes as soon as the window starts.
+- The clock comes from the internet (RainMaker's time sync, India time). Until the
+  node has synced once since boot, the page shows *Clock: not set yet* and
+  nothing auto-closes.
+- The close goes through the gate controller as normal, so its obstruction
+  safeguard still applies. If a close fails 3 times (obstruction or timeout),
+  the page shows *gave up* and the gate is left open until the next window or
+  until someone closes it. With an all-day window (*From* = *Until*) there is
+  no next window, so it stays open until someone closes it.
+- Each auto-close is in the log (`Auto-close at 23:05: …`) and the page shows
+  the last one.
+
 **Connection**
 
 | Field | Read it as |
