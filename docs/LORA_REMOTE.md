@@ -23,7 +23,7 @@ socket (the 2.4 GHz one goes on the XIAO's own U.FL: relay only, remotes don't u
 | D4 | 5 | LED red via 150 Ω (~8 mA) |
 | D5 | 6 | LED green via 220 Ω (~2-3 mA: green is 2-4x brighter than blue) |
 | D6 | 43 | LED blue via 47 Ω (~10 mA; flickers once at boot: harmless) |
-| GND | — | LED cathodes: the 5050 RGB has 6 pads (anode + cathode per colour, pad order varies by seller); tie the three cathodes to GND. Find each colour's pads with a multimeter on diode test (or a 3 V coin cell): it lights when red probe = anode. Resistors above are for the 61-238: retune by eye if one colour dominates |
+| GND | — | LED cathodes: the 5050 RGB (Everlight 61-238/RSGCBKC-B02/ET) has 6 pads: anodes 4 = green, 5 = red, 6 = blue; cathodes 1/2/3 (cut corner = pad 3) all to GND. Drawing in [TEST_REMOTE_BUILD.md](TEST_REMOTE_BUILD.md#led-pinout-everlight-61-238rsgcbkc-b02et-the-5050). Confirm with a multimeter on diode test (or a 3 V coin cell): it lights when red probe = anode. Resistors above are for the 61-238: retune by eye if one colour dominates |
 | BAT+ / BAT− | — | Protected 702030 LiPo, red to + (check twice: reversed kills the board) |
 
 D7–D10 stay free: D8–D10 are the LoRa module's SPI bus. The kit XIAOs come with pin
@@ -170,19 +170,19 @@ the remote ignores it and re-checks once a minute until it is released.
 Prove the firmware on a perfboard stand-in before soldering anything into a case. The
 XIAO keeps its pin headers and plugs into **two 1×7 female headers**, with the
 Wio-SX1262 on top and the 860–930 MHz antenna on before it is powered. Same pins as
-[Remote wiring](#remote-wiring), no battery (USB powers it):
+[Remote wiring](#remote-wiring), including the battery divider and LiPo, so the battery reading gets tested too
+(layout: [TEST_REMOTE_BUILD.md](TEST_REMOTE_BUILD.md)):
 
 | XIAO pin | Test board |
 |---|---|
 | D0 | OPEN tact switch → GND (diagonal legs; internal pull-up, no resistor) |
 | D1 | CLOSE tact switch → GND |
 | D2 | Slide switch middle pin; one outer pin → GND (GND side = front gate) |
-| D3 | **GND** via a jumper. Under 1 V reads as "no battery" and the remote carries on; left floating it can read as a flat battery (purple ×3, nothing sent) |
+| D3 | Battery divider: BAT+ → 220 kΩ → D3 → 220 kΩ → GND (LiPo wires soldered to the underside BAT pads before the XIAO goes into the headers). Never floating: that can read as a flat battery (purple ×3, nothing sent) |
 | D4 / D5 / D6 | LED red / green / blue via 150 / 220 / 47 Ω, cathodes to GND |
 
-Optional: a 10k–100k trimmer between 3V3 and GND, wiper to D3, so the jumper picks GND or
-the trimmer. The firmware doubles the pin voltage: ~1.65–1.75 V at D3 gives purple ×1
-(low), below 1.65 V gives purple ×3 (cutoff). Tests the battery warnings without a LiPo.
+The firmware doubles the D3 voltage: below 3.5 V battery gives purple ×1 (low), below 3.3 V purple ×3
+(cutoff). No LiPo connected reads ~0 V = "on USB" and the remote carries on.
 
 The 5050 LED is the part to tune the resistors on (by eye). Until it can be soldered, a
 5 mm common-cathode RGB LED tests all the logic; only the colour balance differs.
@@ -205,8 +205,8 @@ with the same key (see [Relay](#relay)), real Wi-Fi details and random `REMOTE_K
 | Unplug the relay | red, one long |
 | Hold a button down | no repeated sends; re-checks once a minute |
 | Hold OPEN + CLOSE 3 s | cyan, awake 60 s (flash it now) |
-| Trimmer down through 1.75 / 1.65 V | purple ×1, then purple ×3 |
-| Relay page | the remote's card: last press, RSSI/SNR, firmware; battery "no reading" with D3 grounded |
+| LiPo on, USB unplugged, press | relay page battery within 0.1 V of a multimeter on BAT+/BAT− (else set `BATT_CORRECTION_MV`) |
+| Relay page | the remote's card: last press, RSSI/SNR, firmware; battery voltage from its last press |
 
 The remote's USB serial drops whenever it deep-sleeps; hold OPEN + CLOSE to get it back
 for flashing. Then do the range test (`;sdkconfig.bench`, see [Build and
