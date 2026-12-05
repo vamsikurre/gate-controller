@@ -7,9 +7,9 @@
  * ACK the remote, then poll /status until the move ends and send FINAL to
  * every remote waiting on that gate.
  *
- * Console (USB serial): `req <front|back> <open|close|partial>` runs a gate
- * job as remote id 0 and logs the replies instead of transmitting — bench
- * testing the gate side against lora/tools/mock_gate.py without a remote.
+ * Local id 0 (LOCAL_RID): the relay's own case buttons (relay_buttons.c) and the
+ * console `req <front|back> <open|close|partial>` run gate jobs as id 0; replies to
+ * id 0 are logged, recorded and shown on the relay's LED instead of transmitted.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,13 +33,13 @@
 #include "proto.h"
 #include "radio.h"
 #include "relay_config.h"
+#include "relay_buttons.h"
 #include "relay_logic.h"
 #include "relay_web.h"
 
 static const char *TAG = "relay";
 
 #define NUM_REMOTES RELAY_MAX_REMOTES
-#define CONSOLE_RID 0
 
 typedef struct {               /* radio task -> gate task */
     uint8_t rid, cmd;
@@ -197,8 +197,10 @@ static void gate_task(void *arg)
 
 static void send_reply(const reply_t *r)
 {
-    if (r->rid == CONSOLE_RID) {
-        ESP_LOGI(TAG, "[console] reply %s result %d", r->stage == LR_STAGE_ACK ? "ACK" : "FINAL", r->result);
+    if (r->rid == LOCAL_RID) {
+        ESP_LOGI(TAG, "[local] reply %s result %d", r->stage == LR_STAGE_ACK ? "ACK" : "FINAL", r->result);
+        if (r->stage == LR_STAGE_FINAL || r->result != LR_RES_MOVING) rec_result(LOCAL_RID, r->result);
+        relay_buttons_result((lr_stage_t)r->stage, (lr_result_t)r->result);
         return;
     }
     lr_msg_t m = { .type = LR_REPLY, .rid = r->rid, .stage = r->stage, .result = r->result };
@@ -401,6 +403,19 @@ static void wifi_start(void)
     tzset();
 }
 
+/* A local command (case buttons or console) as id 0, through the same gate queue as LoRa. */
+static void local_cmd(int gate, lr_cmd_t cmd)
+{
+    rec_cmd(LOCAL_RID, (uint8_t)gate, (uint8_t)cmd);
+    gate_req_t g = { .rid = LOCAL_RID, .cmd = (uint8_t)cmd };
+    xQueueSend(s_gate_q[gate], &g, 0);
+}
+
+static void both_hold(void)
+{
+    ESP_LOGI(TAG, "both buttons held (hotspot toggle comes in Task 2)");
+}
+
 static int console_req(int argc, char **argv)
 {
     static const char *const cmds[] = { "open", "close", "partial" };
@@ -408,8 +423,7 @@ static int console_req(int argc, char **argv)
     int gate = strcmp(argv[1], "back") == 0 ? LR_GATE_BACK : LR_GATE_FRONT;
     for (int c = 0; c < 3; c++) {
         if (strcmp(argv[2], cmds[c]) == 0) {
-            gate_req_t g = { .rid = CONSOLE_RID, .cmd = (uint8_t)c };
-            xQueueSend(s_gate_q[gate], &g, 0);
+            local_cmd(gate, (lr_cmd_t)c);
             return 0;
         }
     }
@@ -470,5 +484,6 @@ void relay_main(void)
         xTaskCreate(gate_task, g ? "gate_back" : "gate_front", 8192, (void *)(intptr_t)g, 5, NULL);
     }
     xTaskCreate(radio_task, "radio", 6144, NULL, 6, NULL);   /* holds relay_cfg_t copies (~1.2 KB) */
+    relay_buttons_start(local_cmd, both_hold);
     console_start();
 }

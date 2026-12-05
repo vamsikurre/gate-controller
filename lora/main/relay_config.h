@@ -14,7 +14,8 @@
 #include "proto.h"
 #include "remote_logic.h"
 
-#define RELAY_MAX_REMOTES 16   /* remote ids 1..16; 0 is the relay's console */
+#define RELAY_MAX_REMOTES 16   /* remote ids 1..16 */
+#define LOCAL_RID 0            /* relay buttons and console: records in rec_*(0), never a remote slot */
 
 typedef struct {
     char    wifi_ssid[33], wifi_pass[64];

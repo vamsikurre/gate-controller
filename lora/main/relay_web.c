@@ -166,6 +166,42 @@ static void hidden_token(httpd_req_t *req)
 
 /* ------------------------------------------------------------------ GET / */
 
+/* "05 Dec 17:26<br>2 h ago", "3 min ago (since boot)" or "before last reboot". */
+static void when_text(const remote_rec_t *r, time_t now, int64_t up, char *when, size_t cap)
+{
+    char ago[24];
+    if (r->last_time) {
+        struct tm tm;
+        time_t t = (time_t)r->last_time;
+        localtime_r(&t, &tm);
+        strftime(when, cap, "%d %b %H:%M", &tm);
+        if (now >= SYNCED_EPOCH) {
+            wu_ago(r->last_time, now, ago, sizeof ago);
+            strncat(when, "<br><span class=muted>", cap - strlen(when) - 1);
+            strncat(when, ago, cap - strlen(when) - 1);
+            strncat(when, "</span>", cap - strlen(when) - 1);
+        }
+    } else if (r->last_uptime_s >= 0 && r->last_uptime_s <= up) {
+        wu_ago(r->last_uptime_s, up, ago, sizeof ago);
+        snprintf(when, cap, "%s (since boot)", ago);
+    } else {
+        snprintf(when, cap, "before last reboot");
+    }
+}
+
+/* The relay's own buttons (and console): last local press, shown once used. */
+static void local_row(httpd_req_t *req, time_t now, int64_t up)
+{
+    remote_rec_t r;
+    rec_get(LOCAL_RID, &r);
+    if (!r.seen) return;
+    char when[96];
+    when_text(&r, now, up, when, sizeof when);
+    out(req, "<tr><td><b>Relay buttons</b></td><td><span class=muted>on the relay</span></td><td class=muted>USB</td>"
+             "<td>%s<br>%s %s &rarr; %s</td><td colspan=2></td></tr>", when,
+        GATE_NAME[r.gate & 1], CMD_NAME[r.cmd < 3 ? r.cmd : 0], RES_NAME[r.result < 8 ? r.result : 0]);
+}
+
 /* One row of the remotes table: everything heard from the remote on its last press. */
 static void remote_row(httpd_req_t *req, int rid, const relay_cfg_t *c, time_t now, int64_t up)
 {
@@ -178,24 +214,8 @@ static void remote_row(httpd_req_t *req, int rid, const relay_cfg_t *c, time_t n
         out(req, "<td colspan=4 class=muted>not heard from yet</td></tr>");
         return;
     }
-    char when[96], ago[24];
-    if (r.last_time) {
-        struct tm tm;
-        time_t t = (time_t)r.last_time;
-        localtime_r(&t, &tm);
-        strftime(when, sizeof when, "%d %b %H:%M", &tm);
-        if (now >= SYNCED_EPOCH) {
-            wu_ago(r.last_time, now, ago, sizeof ago);
-            strncat(when, "<br><span class=muted>", sizeof when - strlen(when) - 1);
-            strncat(when, ago, sizeof when - strlen(when) - 1);
-            strncat(when, "</span>", sizeof when - strlen(when) - 1);
-        }
-    } else if (r.last_uptime_s >= 0 && r.last_uptime_s <= up) {
-        wu_ago(r.last_uptime_s, up, ago, sizeof ago);
-        snprintf(when, sizeof when, "%s (since boot)", ago);
-    } else {
-        snprintf(when, sizeof when, "before last reboot");
-    }
+    char when[96];
+    when_text(&r, now, up, when, sizeof when);
     if (r.batt_mv < 1000) {
         out(req, "<td class=muted>no reading</td>");
     } else {
@@ -282,19 +302,16 @@ static esp_err_t root_get(httpd_req_t *req)
 
     out(req, "<h2>Remotes</h2>");
     int shown = 0;
+    out(req, "<div class=tw><table><tr><th>Remote</th><th>Status</th><th>Battery</th>"
+             "<th>Last used</th><th>Signal</th><th>Firmware</th></tr>");
+    local_row(req, now, up);
     for (int rid = 1; rid <= RELAY_MAX_REMOTES; rid++) {
-        if (!c.ruse[rid - 1]) continue;
-        if (!shown++) out(req, "<div class=tw><table><tr><th>Remote</th><th>Status</th><th>Battery</th>"
-                               "<th>Last used</th><th>Signal</th><th>Firmware</th></tr>");
-        remote_row(req, rid, &c, now, up);
+        if (c.ruse[rid - 1]) { remote_row(req, rid, &c, now, up); shown++; }
     }
-    if (shown) {
-        out(req, "</table></div><p class=muted>From each remote's last press: a sleeping remote can't be asked.</p>");
-        for (int rid = 1; rid <= RELAY_MAX_REMOTES; rid++)
-            if (c.ruse[rid - 1]) remote_card(req, rid, &c);
-    } else {
-        out(req, "<p class=muted>No remotes yet.</p>");
-    }
+    if (!shown) out(req, "<tr><td colspan=6 class=muted>No remotes yet.</td></tr>");
+    out(req, "</table></div><p class=muted>From each remote's last press: a sleeping remote can't be asked.</p>");
+    for (int rid = 1; rid <= RELAY_MAX_REMOTES; rid++)
+        if (c.ruse[rid - 1]) remote_card(req, rid, &c);
     out(req, "<div class=card><form method=post action=/remote>");
     hidden_token(req);
     out(req, "<input type=hidden name=a value=add>Add remote: <input type=text name=n placeholder='name, e.g. Amma' maxlength=24 required> "

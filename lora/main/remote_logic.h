@@ -64,3 +64,6 @@ bool rm_both_pressed(const bool *other, size_t n, size_t debounce);
 /* How long to sample after a button wake: the double-click window after OPEN, never shorter
  * than RM_BOTH_WAIT_MS, so a both-buttons press is caught even with a short window. */
 uint32_t rm_both_window_ms(bool open_btn, uint32_t dclick_ms);
+
+/* The gate command for a press: CLOSE button = CLOSE, OPEN twice or more = PARTIAL, else OPEN. */
+lr_cmd_t rm_cmd_for(bool open_btn, int presses);

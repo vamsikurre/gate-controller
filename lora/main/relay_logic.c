@@ -131,3 +131,8 @@ bool rl_slot_migrate(const uint8_t key[16])
     }
     return false;
 }
+
+int rl_rec_index(int rid)
+{
+    return rid == 0 ? 16 : rid >= 1 && rid <= 16 ? rid - 1 : -1;
+}

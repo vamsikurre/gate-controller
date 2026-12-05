@@ -109,6 +109,14 @@ static void test_settings_out_of_range_ignored(void)
 }
 
 /* The second button is watched for at least RM_BOTH_WAIT_MS, even with a short double-click window. */
+static void test_cmd_for(void)
+{
+    assert(rm_cmd_for(false, 1) == LR_CMD_CLOSE);
+    assert(rm_cmd_for(true, 1) == LR_CMD_OPEN);
+    assert(rm_cmd_for(true, 2) == LR_CMD_PARTIAL);
+    assert(rm_cmd_for(true, 3) == LR_CMD_PARTIAL);
+}
+
 static void test_both_window(void)
 {
     assert(rm_both_window_ms(true, 200) == RM_BOTH_WAIT_MS);
@@ -141,6 +149,7 @@ int main(void)
     test_settings_out_of_range_ignored();
     test_both_pressed();
     test_both_window();
+    test_cmd_for();
     puts("test_remote_logic OK");
     return 0;
 }

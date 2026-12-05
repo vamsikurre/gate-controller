@@ -81,3 +81,8 @@ bool rm_both_pressed(const bool *other, size_t n, size_t debounce)
     }
     return false;
 }
+
+lr_cmd_t rm_cmd_for(bool open_btn, int presses)
+{
+    return !open_btn ? LR_CMD_CLOSE : presses >= 2 ? LR_CMD_PARTIAL : LR_CMD_OPEN;
+}

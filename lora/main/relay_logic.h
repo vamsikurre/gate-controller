@@ -88,3 +88,7 @@ bool rl_job_joins(const rl_job_t *j, lr_cmd_t cmd);
 int rl_slot_lowest_free(const bool in_use[], int n);
 /* Upgrade from the 2-slot relay: a slot with a non-zero key was in use. */
 bool rl_slot_migrate(const uint8_t key[16]);
+
+/* Record slot for an id: remotes 1..16 -> 0..15, local id 0 (relay buttons/console) -> 16;
+ * anything else -> -1. */
+int rl_rec_index(int rid);

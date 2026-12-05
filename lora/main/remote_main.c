@@ -307,7 +307,7 @@ void remote_main(void)
         go_to_sleep();
     }
 
-    lr_cmd_t cmd = !open_btn ? LR_CMD_CLOSE : presses >= 2 ? LR_CMD_PARTIAL : LR_CMD_OPEN;
+    lr_cmd_t cmd = rm_cmd_for(open_btn, presses);
     lr_gate_t gate = read_gate();
     ESP_LOGI(TAG, "gate %s cmd %d", gate == LR_GATE_FRONT ? "front" : "back", cmd);
 

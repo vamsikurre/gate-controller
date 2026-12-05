@@ -18,7 +18,7 @@ static const char *TAG = "cfg";
 static SemaphoreHandle_t s_mx;
 static nvs_handle_t s_nvs;
 static relay_cfg_t s_cfg;
-static remote_rec_t s_rec[RELAY_MAX_REMOTES];
+static remote_rec_t s_rec[RELAY_MAX_REMOTES + 1];   /* index: rl_rec_index(rid); last = local id 0 */
 
 /* Reset clears these. Remote keys and enable flags are deliberately NOT reset: a
  * remote revoked on the page (lost) must stay revoked, even though its old key is
@@ -63,8 +63,10 @@ static void load(void)
         uint8_t en = 1;
         nvs_get_u8(s_nvs, k, &en);
         s_cfg.renabled[i] = en != 0;
+    }
+    for (int i = 0; i <= RELAY_MAX_REMOTES; i++) {
         snprintf(k, sizeof k, "rec%d", i);
-        len = sizeof s_rec[i];
+        size_t len = sizeof s_rec[i];
         if (nvs_get_blob(s_nvs, k, &s_rec[i], &len) != ESP_OK || len != sizeof s_rec[i]) {
             memset(&s_rec[i], 0, sizeof s_rec[i]);
         }
@@ -164,20 +166,21 @@ void cfg_reset(void)
     ESP_LOGW(TAG, "settings reset to secrets.h");
 }
 
-static bool rid_ok(int rid)
+static void stamp(remote_rec_t *r)
 {
-    return rid >= 1 && rid <= RELAY_MAX_REMOTES;
-}
-
-void rec_hello(int rid, uint16_t batt_mv, uint8_t sver, const uint8_t fw[4], float rssi, float snr)
-{
-    if (!rid_ok(rid)) return;
-    xSemaphoreTake(s_mx, portMAX_DELAY);
-    remote_rec_t *r = &s_rec[rid - 1];
     time_t now = time(NULL);
     r->seen = true;
     r->last_time = now >= SYNCED_EPOCH ? (int64_t)now : 0;
     r->last_uptime_s = esp_timer_get_time() / 1000000;
+}
+
+void rec_hello(int rid, uint16_t batt_mv, uint8_t sver, const uint8_t fw[4], float rssi, float snr)
+{
+    int i = rl_rec_index(rid);
+    if (i < 0 || rid == LOCAL_RID) return;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    remote_rec_t *r = &s_rec[i];
+    stamp(r);
     r->batt_mv = batt_mv;
     r->sver = sver;
     memcpy(r->fw, fw, sizeof r->fw);
@@ -189,41 +192,46 @@ void rec_hello(int rid, uint16_t batt_mv, uint8_t sver, const uint8_t fw[4], flo
 
 void rec_cmd(int rid, uint8_t gate, uint8_t cmd)
 {
-    if (!rid_ok(rid)) return;
+    int i = rl_rec_index(rid);
+    if (i < 0) return;
     xSemaphoreTake(s_mx, portMAX_DELAY);
-    s_rec[rid - 1].gate = gate;
-    s_rec[rid - 1].cmd = cmd;
+    if (rid == LOCAL_RID) { stamp(&s_rec[i]); s_rec[i].result = 0; }   /* no HELLO from local presses */
+    s_rec[i].gate = gate;
+    s_rec[i].cmd = cmd;
     xSemaphoreGive(s_mx);
 }
 
 void rec_result(int rid, uint8_t result)
 {
-    if (!rid_ok(rid)) return;
+    int i = rl_rec_index(rid);
+    if (i < 0) return;
     xSemaphoreTake(s_mx, portMAX_DELAY);
-    s_rec[rid - 1].result = result;
+    s_rec[i].result = result;
     char k[16];
-    snprintf(k, sizeof k, "rec%d", rid - 1);
-    nvs_set_blob(s_nvs, k, &s_rec[rid - 1], sizeof s_rec[rid - 1]);
+    snprintf(k, sizeof k, "rec%d", i);
+    nvs_set_blob(s_nvs, k, &s_rec[i], sizeof s_rec[i]);
     nvs_commit(s_nvs);
     xSemaphoreGive(s_mx);
 }
 
 void rec_get(int rid, remote_rec_t *out)
 {
-    if (!rid_ok(rid)) { memset(out, 0, sizeof *out); return; }
+    int i = rl_rec_index(rid);
+    if (i < 0) { memset(out, 0, sizeof *out); return; }
     xSemaphoreTake(s_mx, portMAX_DELAY);
-    *out = s_rec[rid - 1];
+    *out = s_rec[i];
     xSemaphoreGive(s_mx);
 }
 
 void rec_clear(int rid)
 {
-    if (!rid_ok(rid)) return;
+    int i = rl_rec_index(rid);
+    if (i < 0) return;
     xSemaphoreTake(s_mx, portMAX_DELAY);
-    memset(&s_rec[rid - 1], 0, sizeof s_rec[rid - 1]);
+    memset(&s_rec[i], 0, sizeof s_rec[i]);
     char k[16];
-    snprintf(k, sizeof k, "rec%d", rid - 1);
-    nvs_set_blob(s_nvs, k, &s_rec[rid - 1], sizeof s_rec[rid - 1]);
+    snprintf(k, sizeof k, "rec%d", i);
+    nvs_set_blob(s_nvs, k, &s_rec[i], sizeof s_rec[i]);
     nvs_commit(s_nvs);
     xSemaphoreGive(s_mx);
 }

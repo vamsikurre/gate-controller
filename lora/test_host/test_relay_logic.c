@@ -195,9 +195,20 @@ static void test_job_three_remotes(void)
     assert(j.n == 3);
 }
 
+/* Record slot: local id 0 (buttons/console) after the 16 remotes. */
+static void test_rec_index(void)
+{
+    assert(rl_rec_index(0) == 16);
+    assert(rl_rec_index(1) == 0);
+    assert(rl_rec_index(16) == 15);
+    assert(rl_rec_index(17) == -1);
+    assert(rl_rec_index(-1) == -1);
+}
+
 int main(void)
 {
     test_nonce_fresh_then_duplicate();
+    test_rec_index();
     test_nonce_expired();
     test_nonce_reissue_voids_old();
     test_nonce_zeroed_slot_rejects();
