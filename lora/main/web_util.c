@@ -277,7 +277,9 @@ size_t wu_ring_read(const wu_ring_t *r, char *out, size_t cap)
 {
     size_t total = r->wrapped ? r->cap : r->head;
     size_t skip = total > cap ? total - cap : 0, n = total - skip;
-    size_t start = r->wrapped ? r->head : 0;          /* oldest byte */
-    for (size_t i = 0; i < n; i++) out[i] = r->buf[(start + skip + i) % r->cap];
+    size_t from = ((r->wrapped ? r->head : 0) + skip) % r->cap;   /* oldest byte wanted */
+    size_t first = r->cap - from < n ? r->cap - from : n;           /* two memcpys: callers hold a spinlock */
+    memcpy(out, r->buf + from, first);
+    memcpy(out + first, r->buf, n - first);
     return n;
 }
