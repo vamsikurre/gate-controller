@@ -178,8 +178,11 @@ tap works the gate, no page in between.
 - Requests carrying `Sec-Purpose` / `Purpose` (browser prefetch / prerender) are
   refused, so the browser guessing ahead cannot move the gate.
 - The reply is a 303 to `/`, so reloading or restoring the tab does not repeat it.
-- Anyone holding a link can work that gate from your LAN. There is no rotate
-  button: if a link leaks, erasing `diag/link_key` makes a new key on next boot.
+- Anyone holding a link can work that gate from your LAN. If a link leaks, press
+  **New link key** on the status page (it asks first): the old key stops working at
+  once, for `/go` and `/status`. Then re-save your shortcuts and enter the new key on
+  the LoRa relay page (Gates → link key → Save → Test); until then remote presses for
+  that gate show red ×4.
 
 ### Machine-readable status
 
