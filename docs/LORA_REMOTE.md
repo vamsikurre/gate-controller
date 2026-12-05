@@ -78,7 +78,7 @@ The other remotes keep working.
 
 ## Build and flash
 
-From an ESP-IDF v5.4.4 shell, in `lora/`:
+From an ESP-IDF **v6.1.1** shell (see [DEV_SETUP.md](DEV_SETUP.md)), in `lora/`:
 
 ```
 idf.py -B build_relay   -D SDKCONFIG=build_relay/sdkconfig   -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.relay"   build

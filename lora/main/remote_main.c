@@ -252,7 +252,8 @@ void remote_main(void)
     radio_pins_release();
     buttons_init();
     uint64_t woke = esp_sleep_get_ext1_wakeup_status();
-    bool by_button = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT1;
+    uint32_t causes = esp_sleep_get_wakeup_causes();   /* BIT(esp_sleep_wakeup_cause_t) */
+    bool by_button = (causes & BIT(ESP_SLEEP_WAKEUP_EXT1)) != 0;
     bool open_btn = (woke & (1ULL << PIN_BTN_OPEN)) != 0;
 
     /* Sample first thing after wake: OPEN presses for the double-click (happening now), and
@@ -277,7 +278,7 @@ void remote_main(void)
     if (!by_button) {                                   /* power-on, reset, flash, stuck-button timer */
         if (set_up) ESP_LOGI(TAG, "remote %d ready", RID);
         else ESP_LOGW(TAG, "not set up: hold both buttons and pair from the relay page");
-        if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TIMER)
+        if (!(causes & BIT(ESP_SLEEP_WAKEUP_TIMER)))
             led_play(rm_led_for(set_up ? LR_RES_MOVING : RM_NOT_SET_UP));
         go_to_sleep();
     }

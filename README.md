@@ -15,6 +15,7 @@ did before.
 | **Wiring, pinout, bench checks** | [docs/WIRING.md](docs/WIRING.md) |
 | **Node offline? Start here** | [docs/DIAGNOSTIC_AP.md](docs/DIAGNOSTIC_AP.md) |
 | Firmware | [`firmware/`](firmware/) — ESP-IDF ≥ 5.1, built against 5.4.4 |
+| LoRa remote + relay | [`lora/`](lora/) — ESP-IDF 6.1.1 (see [docs/DEV_SETUP.md](docs/DEV_SETUP.md)) |
 | Photos | [`images/`](images/) |
 | State machine sketches | `state.drawio`, `virtual_sensor_states.drawio` |
 
