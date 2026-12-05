@@ -82,6 +82,8 @@ so "common cathode" means you tie pads 1, 2 and 3 together to GND yourself.
    anodes  cathodes = GND
 ```
 
+- **Solder by the TOP view**, lens up. The bottom view is only for matching the datasheet;
+  following it mirrors the LED, putting anodes on GND, and nothing lights.
 - The **cut corner** on the top face marks pad 3 (blue cathode). With that corner at
   bottom-right, the right column is all cathodes (→ GND) and the left column is all anodes.
 - Package 5.0 × 5.4 × 1.4 mm. Hand soldering: 350 °C for 3 s max.
@@ -106,7 +108,7 @@ Notes:
   wire first and bring it out beside the headers. − goes to the GND rail. The header has no
   key: mark + on the board and the battery lead; reversed kills the board.
 - Don't run D3 without the divider: left floating it can read as a flat battery
-  (purple ×3, nothing sent). No LiPo connected: the divider reads ~0 V = "on USB", fine.
+  (purple ×3, nothing sent). No LiPo on USB: the XIAO charger holds BAT+ at ~4 V, so it reads ~4000 mV ("full"), fine.
 - No pull-up resistors (the firmware uses internal pull-ups).
 
 **Before first power**, with a multimeter:

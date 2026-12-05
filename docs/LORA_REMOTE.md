@@ -182,7 +182,7 @@ Wio-SX1262 on top and the 860–930 MHz antenna on before it is powered. Same pi
 | D4 / D5 / D6 | LED red / green / blue via 150 / 220 / 47 Ω, cathodes to GND |
 
 The firmware doubles the D3 voltage: below 3.5 V battery gives purple ×1 (low), below 3.3 V purple ×3
-(cutoff). No LiPo connected reads ~0 V = "on USB" and the remote carries on.
+(cutoff). No LiPo on USB reads ~4.0 V (the XIAO charger holds BAT+ up) = "full", and the remote carries on.
 
 The 5050 LED is the part to tune the resistors on (by eye). Until it can be soldered, a
 5 mm common-cathode RGB LED tests all the logic; only the colour balance differs.
