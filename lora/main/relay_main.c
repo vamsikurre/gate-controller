@@ -466,7 +466,8 @@ void relay_main(void)
     s_tx_q = xQueueCreate(8, sizeof(reply_t));
     for (int g = 0; g < 2; g++) {
         s_gate_q[g] = xQueueCreate(4, sizeof(gate_req_t));
-        xTaskCreate(gate_task, g ? "gate_back" : "gate_front", 6144, (void *)(intptr_t)g, 5, NULL);
+        /* 8 KB: gate HTTP calls hold two relay_cfg_t copies (~1 KB each) under the http client */
+        xTaskCreate(gate_task, g ? "gate_back" : "gate_front", 8192, (void *)(intptr_t)g, 5, NULL);
     }
     xTaskCreate(radio_task, "radio", 6144, NULL, 6, NULL);   /* holds relay_cfg_t copies (~1.2 KB) */
     console_start();

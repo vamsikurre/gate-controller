@@ -55,3 +55,8 @@ bool rm_settings_valid(const rm_settings_t *s);   /* ver 1..255, tx 2..22, dclic
 /* Both-buttons press: true once `other` (the button that did not wake us) is held
  * for >= debounce consecutive samples anywhere in the window. */
 bool rm_both_pressed(const bool *other, size_t n, size_t debounce);
+
+#define RM_BOTH_WAIT_MS 300   /* how long after a wake to watch for the second button, at least */
+/* How long to sample after a button wake: the double-click window after OPEN, never shorter
+ * than RM_BOTH_WAIT_MS, so a both-buttons press is caught even with a short window. */
+uint32_t rm_both_window_ms(bool open_btn, uint32_t dclick_ms);

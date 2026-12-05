@@ -317,15 +317,35 @@ static esp_err_t root_get(httpd_req_t *req)
 
 /* ------------------------------------------------------------------ POSTs */
 
-/* One-off page with a remote's pairing code: the only place the key is ever shown. */
-static esp_err_t pairing_page(httpd_req_t *req, int rid, const char *name, const uint8_t key[16])
+/* A new pairing code waits here for one GET /pair, so a reload or Back on that page can
+ * never resubmit the form (adding a second remote, or re-keying the one just paired). */
+static char s_pair_code[WU_PAIRING_LEN], s_pair_name[25];
+
+static esp_err_t show_pairing(httpd_req_t *req, int rid, const char *name, const uint8_t key[16])
 {
-    char code[WU_PAIRING_LEN], en[80];
-    wu_pairing_code((uint8_t)rid, key, code);
+    wu_pairing_code((uint8_t)rid, key, s_pair_code);
+    snprintf(s_pair_name, sizeof s_pair_name, "%s", name);
+    httpd_resp_set_status(req, "303 See Other");
+    httpd_resp_set_hdr(req, "Location", "/pair");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    no_framing(req);
+    return httpd_resp_sendstr(req, "");
+}
+
+/* The pairing code page: the only place a key is ever shown, and only once. */
+static esp_err_t pair_get(httpd_req_t *req)
+{
+    if (!authed(req)) return ESP_OK;
+    if (!s_pair_code[0]) {
+        flash(true, "That pairing code was already shown. Press New key for a fresh one.");
+        return back_home(req);
+    }
+    char en[24 * 6 + 1];   /* every byte may become &quot; */
     page_start(req, "Pairing code");
-    out(req, "<h1>Pairing code for %s</h1><div class=card>", esc(name, en, sizeof en));
+    out(req, "<h1>Pairing code for %s</h1><div class=card>", esc(s_pair_name, en, sizeof en));
     out(req, "<p><input type=text id=pc value='%s' readonly style='width:22em'> "
-             "<button onclick=\"var e=document.getElementById('pc');e.select();document.execCommand('copy')\">Copy</button></p>", code);
+             "<button onclick=\"var e=document.getElementById('pc');e.select();document.execCommand('copy')\">Copy</button></p>", s_pair_code);
+    memset(s_pair_code, 0, sizeof s_pair_code);
     out(req, "<p class=low>Shown only this once.</p>"
              "<ol><li>On the remote, hold OPEN and CLOSE together until the light turns cyan.</li>"
              "<li>On your phone, join Wi-Fi GateRemote-XXXX.</li>"
@@ -367,7 +387,7 @@ static esp_err_t remote_post(httpd_req_t *req)
         }
         rec_clear(i + 1);
         ESP_LOGW(TAG, "remote %d added", i + 1);
-        return pairing_page(req, i + 1, n, key);
+        return show_pairing(req, i + 1, n, key);
     }
     int rid = form_int(body, "r", 1, RELAY_MAX_REMOTES, 0);
     if (!rid || !c.ruse[rid - 1]) {
@@ -425,7 +445,7 @@ static esp_err_t remote_post(httpd_req_t *req)
             return back_home(req);
         }
         ESP_LOGW(TAG, "remote %d: new key issued", rid);
-        return pairing_page(req, rid, c.rname[rid - 1], key);
+        return show_pairing(req, rid, c.rname[rid - 1], key);
     }
     flash(true, "Unknown action.");
     return back_home(req);
@@ -583,7 +603,7 @@ void web_start(void)
 
     httpd_handle_t srv = NULL;
     httpd_config_t hc = HTTPD_DEFAULT_CONFIG();
-    hc.max_uri_handlers = 10;
+    hc.max_uri_handlers = 11;
     hc.stack_size = 8192;
     hc.lru_purge_enable = true;
     if (httpd_start(&srv, &hc) != ESP_OK) {
@@ -592,6 +612,7 @@ void web_start(void)
     }
     const httpd_uri_t uris[] = {
         { .uri = "/",         .method = HTTP_GET,  .handler = root_get },
+        { .uri = "/pair",     .method = HTTP_GET,  .handler = pair_get },
         { .uri = "/remote",   .method = HTTP_POST, .handler = remote_post },
         { .uri = "/rset",     .method = HTTP_POST, .handler = rset_post },
         { .uri = "/gate",     .method = HTTP_POST, .handler = gate_post },

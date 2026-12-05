@@ -39,7 +39,6 @@ static uint8_t s_key[LR_KEY_LEN];
 #define RID s_rid
 #define KEY s_key
 #define SAMPLE_MS 5
-#define BOTH_WAIT_MS 300   /* after a CLOSE wake: how long to watch for the second button */
 #define STUCK_WAKE_S 60
 
 /* Settings the relay delivered in an earlier reply (TX power, double-click window). */
@@ -262,14 +261,15 @@ void remote_main(void)
     bool both = false;
     if (by_button) {
         bool s[1000 / SAMPLE_MS], o[1000 / SAMPLE_MS];  /* longest allowed window */
-        size_t n = open_btn ? s_set.dclick_ms / SAMPLE_MS : BOTH_WAIT_MS / SAMPLE_MS;
+        size_t n = rm_both_window_ms(open_btn, s_set.dclick_ms) / SAMPLE_MS;
+        size_t nd = s_set.dclick_ms / SAMPLE_MS;          /* presses count only inside the double-click window */
         int other = open_btn ? PIN_BTN_CLOSE : PIN_BTN_OPEN;
         for (size_t i = 0; i < n; i++) {
             s[i] = pressed(PIN_BTN_OPEN);
             o[i] = pressed(other);
             vTaskDelay(pdMS_TO_TICKS(SAMPLE_MS));
         }
-        if (open_btn) presses = rm_count_presses(s, n, 3);
+        if (open_btn) presses = rm_count_presses(s, nd < n ? nd : n, 3);
         both = rm_both_pressed(o, n, 3);
     }
     bool set_up = remote_creds_load(&s_rid, s_key);

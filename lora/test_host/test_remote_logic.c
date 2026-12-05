@@ -96,6 +96,15 @@ static void test_settings_out_of_range_ignored(void)
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) assert(!rm_settings_valid(&bad[i]));
 }
 
+/* The second button is watched for at least RM_BOTH_WAIT_MS, even with a short double-click window. */
+static void test_both_window(void)
+{
+    assert(rm_both_window_ms(true, 200) == RM_BOTH_WAIT_MS);
+    assert(rm_both_window_ms(true, 400) == 400);
+    assert(rm_both_window_ms(true, 1000) == 1000);
+    assert(rm_both_window_ms(false, 1000) == RM_BOTH_WAIT_MS);
+}
+
 static void test_both_pressed(void)
 {
     bool late[60] = { 0 };
@@ -118,6 +127,7 @@ int main(void)
     test_settings_valid();
     test_settings_out_of_range_ignored();
     test_both_pressed();
+    test_both_window();
     puts("test_remote_logic OK");
     return 0;
 }

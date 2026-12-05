@@ -50,6 +50,11 @@ bool rm_settings_valid(const rm_settings_t *s)
     return s->ver >= 1 && s->tx_dbm >= 2 && s->tx_dbm <= 22 && s->dclick_ms >= 200 && s->dclick_ms <= 1000;
 }
 
+uint32_t rm_both_window_ms(bool open_btn, uint32_t dclick_ms)
+{
+    return open_btn && dclick_ms > RM_BOTH_WAIT_MS ? dclick_ms : RM_BOTH_WAIT_MS;
+}
+
 bool rm_both_pressed(const bool *other, size_t n, size_t debounce)
 {
     size_t run = 0;
