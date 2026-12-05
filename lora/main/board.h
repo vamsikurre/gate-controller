@@ -47,4 +47,4 @@
 #define RELAY_FINAL_TIMEOUT_MS 40000
 #define HTTP_TIMEOUT_MS      3000
 #define FLASH_HOLD_MS        3000
-#define FLASH_AWAKE_MS       60000
+#define FLASH_AWAKE_MS       120000
