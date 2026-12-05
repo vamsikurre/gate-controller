@@ -100,8 +100,19 @@ blinks green on each echo. Walk to where you will use it.
 Same XIAO kit and the same printed case as the remotes, **without a battery**,
 powered all the time through USB-C from any decent 5 V phone charger (1 A or more).
 No Hi-Link, fuse or varistor needed: the charger is the certified mains part.
-Its unused button/LED/switch holes can take caps or stay open (it lives indoors).
+Wire its buttons, slide switch and LED exactly like a remote (see [Remote wiring](#remote-wiring),
+no battery or divider): the relay then works as a gate control by itself.
 The XIAO's charge LED may flicker with no battery fitted: harmless.
+
+**Relay buttons.** Same as a remote: OPEN, double-click OPEN = partial, CLOSE; the other
+button while the gate moves stops it; the slide switch picks the gate; same LED colours.
+A press joins the same queue as remote presses, so a remote and the relay never fight.
+A relay with no buttons wired works as before (the pins read "not pressed").
+
+**Hold OPEN + CLOSE for 3 s**: the relay turns on its hotspot **LoRa-Relay** (password
+`RELAY_PAGE_PASS`) for 10 minutes, LED steady cyan. Join it and open
+`http://192.168.4.1/`, e.g. to pick a new Wi-Fi. Hold both again to turn it off early.
+Holding both buttons never moves a gate.
 
 Put it **anywhere with house Wi-Fi** (it reaches the gates over Wi-Fi), as high as
 practical and towards the road/gates, with the antenna vertical: the remotes need
@@ -148,7 +159,13 @@ the router like the gates). Any user name, password = `RELAY_PAGE_PASS` from
 - **Remote settings** (per remote): TX power and double-click window. Saved on the
   page as a new version, sent in the reply to that remote's next press, then shown
   as *applied*. Out-of-range values are ignored by the remote.
-- **Wi-Fi / TX power**: saved now, applied after **Reboot**.
+- **Wi-Fi / TX power**: saved now, applied after **Reboot**. **Scan for networks** lists
+  what the relay can see (strongest first): pick one, type its password, Save, Reboot.
+- **Relay buttons** row (top of the remotes table): the last press on the relay itself
+  (or the console `req`).
+- **Log** (header link): the last 6 KB of the relay's log, oldest first; **Live view**
+  refreshes every 3 s. It shows presses, gate calls and results, Wi-Fi and hotspot
+  events; keys and pairing codes are never logged.
 - **Reset to defaults**: Wi-Fi, gates and TX power back to `secrets.h`. Remote
   keys and enabled/disabled are kept, so a revoked remote stays revoked.
 
