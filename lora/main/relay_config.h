@@ -57,4 +57,6 @@ const char *cfg_page_pass(void);         /* RELAY_PAGE_PASS from secrets.h (stat
 bool relay_gate_test(int gate, char *body, size_t cap);   /* GET /status; true on HTTP 200 */
 bool relay_wifi_connected(void);
 bool relay_ap_active(void);
-int relay_ap_manual_left_s(void);   /* > 0 while the buttons' hotspot is on: seconds left */
+int relay_ap_manual_left_s(void);
+#define RELAY_LOG_SIZE 6144
+size_t relay_log_read(char *out, size_t cap);   /* recent ESP log, oldest first (relay_main.c) */   /* > 0 while the buttons' hotspot is on: seconds left */

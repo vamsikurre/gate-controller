@@ -40,3 +40,9 @@ void wu_fw_hex(const uint8_t fw[4], char out[9]);   /* "64da11a0", or "unknown" 
 
 /* "just now" (< 60 s, or then in the future), "N min ago", "N h ago", "N day(s) ago". */
 void wu_ago(int64_t then_s, int64_t now_s, char *out, size_t cap);
+
+/* Byte ring for the log page: keeps the newest cap bytes. Caller locks. */
+typedef struct { char *buf; size_t cap, head; bool wrapped; } wu_ring_t;
+void wu_ring_write(wu_ring_t *r, const char *s, size_t n);
+/* Copies the contents oldest first (the newest `cap` bytes if out is smaller); returns bytes. */
+size_t wu_ring_read(const wu_ring_t *r, char *out, size_t cap);

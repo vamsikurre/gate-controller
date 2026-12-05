@@ -36,6 +36,7 @@
 #include "relay_buttons.h"
 #include "relay_logic.h"
 #include "relay_web.h"
+#include "web_util.h"
 
 static const char *TAG = "relay";
 
@@ -289,6 +290,38 @@ static void radio_task(void *arg)
     }
 }
 
+/* ------------------------------------------------------------------ log page */
+
+/* Every ESP log line is also kept in RAM for the page's /log, as the gate nodes do. */
+static char s_log_mem[RELAY_LOG_SIZE];
+static wu_ring_t s_log = { .buf = s_log_mem, .cap = sizeof s_log_mem };
+static portMUX_TYPE s_log_lock = portMUX_INITIALIZER_UNLOCKED;
+static vprintf_like_t s_prev_vprintf;
+
+static int log_tee(const char *fmt, va_list ap)
+{
+    char line[192];
+    va_list ap2;
+    va_copy(ap2, ap);
+    int n = vsnprintf(line, sizeof line, fmt, ap2);
+    va_end(ap2);
+    if (n > 0) {
+        if (n > (int)sizeof line - 1) n = sizeof line - 1;   /* vsnprintf returns the untruncated length */
+        portENTER_CRITICAL(&s_log_lock);
+        wu_ring_write(&s_log, line, (size_t)n);
+        portEXIT_CRITICAL(&s_log_lock);
+    }
+    return s_prev_vprintf ? s_prev_vprintf(fmt, ap) : n;
+}
+
+size_t relay_log_read(char *out, size_t cap)
+{
+    portENTER_CRITICAL(&s_log_lock);
+    size_t n = wu_ring_read(&s_log, out, cap);
+    portEXIT_CRITICAL(&s_log_lock);
+    return n;
+}
+
 /* ------------------------------------------------------------------ Wi-Fi + console */
 
 /* House Wi-Fi with a fallback hotspot: no IP for 60 s -> also run AP "LoRa-Relay"
@@ -496,6 +529,7 @@ static void console_start(void)
 
 void relay_main(void)
 {
+    s_prev_vprintf = esp_log_set_vprintf(log_tee);
     esp_err_t e = nvs_flash_init();
     if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         nvs_flash_erase();

@@ -294,7 +294,7 @@ static esp_err_t root_get(httpd_req_t *req)
     char ver[64], hs[64] = "";
     int left = relay_ap_manual_left_s();
     if (left > 0) snprintf(hs, sizeof hs, " &middot; hotspot LoRa-Relay on (buttons, %d min left)", (left + 59) / 60);
-    out(req, "<h1>LoRa Relay</h1><p class=muted>firmware <code>%s</code> &middot; %s &middot; %s%s</p>",
+    out(req, "<h1>LoRa Relay</h1><p class=muted>firmware <code>%s</code> &middot; %s &middot; %s%s &middot; <a href=/log>Log</a></p>",
         esc(esp_app_get_description()->version, ver, sizeof ver), clock,
         relay_wifi_connected() ? "house Wi-Fi connected"
         : relay_ap_active() ? "no house Wi-Fi: running hotspot LoRa-Relay" : "connecting to Wi-Fi...", hs);
@@ -631,6 +631,32 @@ static esp_err_t scan_get(httpd_req_t *req)
     return httpd_resp_sendstr_chunk(req, NULL);
 }
 
+/* The relay's recent log, oldest first; ?auto=1 refreshes every 3 s. */
+static esp_err_t log_get(httpd_req_t *req)
+{
+    if (!authed(req)) return ESP_OK;
+    static char snap[RELAY_LOG_SIZE];   /* httpd runs one request at a time */
+    size_t total = relay_log_read(snap, sizeof snap);
+    char q[16];
+    bool live = httpd_req_get_url_query_str(req, q, sizeof q) == ESP_OK && strstr(q, "auto=1");
+    page_start(req, "Relay log");
+    if (live) httpd_resp_sendstr_chunk(req, "<meta http-equiv=refresh content=3>");
+    out(req, "<h1>Relay log</h1><p><a href=/>Back</a> &middot; <a href=/log>Refresh</a> &middot; <a href='%s'>%s</a></p>"
+             "<p class=muted>Oldest first, newest at the bottom: the last %d bytes since boot.</p>"
+             "<pre style='white-space:pre-wrap;font-size:.8em'>",
+        live ? "/log" : "/log?auto=1", live ? "Stop live view" : "Live view (3 s)", RELAY_LOG_SIZE);
+    /* log lines quote SSIDs and names: escape in slices (bytes >= 0x80 pass through whole) */
+    char slice[96], e[96 * 6 + 1];
+    for (size_t off = 0; off < total; off += sizeof slice - 1) {
+        size_t n = total - off < sizeof slice - 1 ? total - off : sizeof slice - 1;
+        memcpy(slice, snap + off, n);
+        slice[n] = '\0';
+        httpd_resp_sendstr_chunk(req, esc(slice, e, sizeof e));
+    }
+    httpd_resp_sendstr_chunk(req, "</pre><script>window.scrollTo(0,document.body.scrollHeight)</script></body></html>");
+    return httpd_resp_sendstr_chunk(req, NULL);
+}
+
 static esp_err_t radio_post(httpd_req_t *req)
 {
     char body[BODY_MAX];
@@ -690,7 +716,7 @@ void web_start(void)
 
     httpd_handle_t srv = NULL;
     httpd_config_t hc = HTTPD_DEFAULT_CONFIG();
-    hc.max_uri_handlers = 13;   /* room for /log */
+    hc.max_uri_handlers = 13;
     hc.stack_size = 8192;
     hc.lru_purge_enable = true;
     if (httpd_start(&srv, &hc) != ESP_OK) {
@@ -701,6 +727,7 @@ void web_start(void)
         { .uri = "/",         .method = HTTP_GET,  .handler = root_get },
         { .uri = "/pair",     .method = HTTP_GET,  .handler = pair_get },
         { .uri = "/scan",     .method = HTTP_GET,  .handler = scan_get },
+        { .uri = "/log",      .method = HTTP_GET,  .handler = log_get },
         { .uri = "/remote",   .method = HTTP_POST, .handler = remote_post },
         { .uri = "/rset",     .method = HTTP_POST, .handler = rset_post },
         { .uri = "/gate",     .method = HTTP_POST, .handler = gate_post },

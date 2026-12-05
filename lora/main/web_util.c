@@ -264,3 +264,20 @@ bool wu_valid_name(const char *s)
     }
     return true;
 }
+
+void wu_ring_write(wu_ring_t *r, const char *s, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        r->buf[r->head++] = s[i];
+        if (r->head == r->cap) { r->head = 0; r->wrapped = true; }
+    }
+}
+
+size_t wu_ring_read(const wu_ring_t *r, char *out, size_t cap)
+{
+    size_t total = r->wrapped ? r->cap : r->head;
+    size_t skip = total > cap ? total - cap : 0, n = total - skip;
+    size_t start = r->wrapped ? r->head : 0;          /* oldest byte */
+    for (size_t i = 0; i < n; i++) out[i] = r->buf[(start + skip + i) % r->cap];
+    return n;
+}

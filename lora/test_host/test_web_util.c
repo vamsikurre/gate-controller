@@ -143,8 +143,24 @@ static void test_valid_name(void)
     assert(!wu_valid_name("") && !wu_valid_name("1234567890123456789012345") && !wu_valid_name("a\tb"));
 }
 
+/* Log ring: keeps the newest bytes, reads oldest first. */
+static void test_ring(void)
+{
+    char mem[8], out[16];
+    wu_ring_t r = { .buf = mem, .cap = sizeof mem };
+    assert(wu_ring_read(&r, out, sizeof out) == 0);
+    wu_ring_write(&r, "abc", 3);
+    assert(wu_ring_read(&r, out, sizeof out) == 3 && memcmp(out, "abc", 3) == 0);
+    wu_ring_write(&r, "defghij", 7);                     /* 10 bytes into 8: wraps */
+    assert(wu_ring_read(&r, out, sizeof out) == 8 && memcmp(out, "cdefghij", 8) == 0);
+    assert(wu_ring_read(&r, out, 4) == 4 && memcmp(out, "ghij", 4) == 0);   /* newest that fit */
+    wu_ring_write(&r, "0123456789AB", 12);               /* longer than the ring */
+    assert(wu_ring_read(&r, out, sizeof out) == 8 && memcmp(out, "456789AB", 8) == 0);
+}
+
 int main(void)
 {
+    test_ring();
     test_auth_ok();
     test_auth_malformed();
     test_url_decode_and_overflow();
