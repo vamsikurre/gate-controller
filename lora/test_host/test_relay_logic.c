@@ -174,6 +174,27 @@ static void test_job_two_requesters_both_notified(void)
     assert(found == 2);
 }
 
+static void test_slots(void)
+{
+    bool use[4] = { true, false, true, false };
+    assert(rl_slot_lowest_free(use, 4) == 1);
+    bool full[2] = { true, true };
+    assert(rl_slot_lowest_free(full, 2) == -1);
+    uint8_t zero[16] = { 0 }, some[16] = { 0 };
+    some[7] = 1;
+    assert(!rl_slot_migrate(zero) && rl_slot_migrate(some));
+}
+
+static void test_job_three_remotes(void)
+{
+    rl_job_t j = { 0 };
+    uint8_t n[LR_NONCE_LEN] = { 0 };
+    rl_job_add(&j, 1, n, 0, LR_CMD_OPEN);
+    rl_job_add(&j, 2, n, 0, LR_CMD_OPEN);
+    rl_job_add(&j, 3, n, 0, LR_CMD_OPEN);
+    assert(j.n == 3);
+}
+
 int main(void)
 {
     test_nonce_fresh_then_duplicate();
@@ -189,6 +210,8 @@ int main(void)
     test_job_two_requesters_both_notified();
     test_decide_busy_never_already_there();
     test_job_same_command_joins();
+    test_slots();
+    test_job_three_remotes();
     puts("test_relay_logic OK");
     return 0;
 }

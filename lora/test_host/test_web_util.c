@@ -117,6 +117,32 @@ static void test_fw_hash_from_version(void)
     assert(strcmp(hex, "unknown") == 0);
 }
 
+static void test_pairing_code(void)
+{
+    uint8_t rid, k[16];
+    assert(wu_parse_pairing("3-000102030405060708090a0b0c0d0e0f", &rid, k) && rid == 3 && k[15] == 0x0f);
+    assert(wu_parse_pairing("  16-000102030405060708090A0B0C0D0E0F\r\n", &rid, k) && rid == 16);
+    assert(!wu_parse_pairing("0-000102030405060708090a0b0c0d0e0f", &rid, k));
+    assert(!wu_parse_pairing("17-000102030405060708090a0b0c0d0e0f", &rid, k));
+    assert(!wu_parse_pairing("03-000102030405060708090a0b0c0d0e0f", &rid, k));
+    assert(!wu_parse_pairing("3-000102030405060708090a0b0c0d0e0", &rid, k));
+    assert(!wu_parse_pairing("3-000102030405060708090a0b0c0d0e0f0", &rid, k));
+    assert(!wu_parse_pairing("3-00010203040506070809xa0b0c0d0e0f", &rid, k));
+    assert(!wu_parse_pairing("3 000102030405060708090a0b0c0d0e0f", &rid, k));
+    assert(!wu_parse_pairing("", &rid, k));
+    char code[WU_PAIRING_LEN];
+    wu_pairing_code(12, k, code);
+    uint8_t r2, k2[16];
+    assert(wu_parse_pairing(code, &r2, k2) && r2 == 12 && memcmp(k, k2, 16) == 0);
+}
+
+static void test_valid_name(void)
+{
+    assert(wu_valid_name("Amma") && wu_valid_name("Ravi's car <2> & \"x\"") && wu_valid_name("\xe0\xb0\x85\xe0\xb0\xae\xe0\xb1\x8d\xe0\xb0\xae"));
+    assert(wu_valid_name("123456789012345678901234"));
+    assert(!wu_valid_name("") && !wu_valid_name("1234567890123456789012345") && !wu_valid_name("a\tb"));
+}
+
 int main(void)
 {
     test_auth_ok();
@@ -128,6 +154,8 @@ int main(void)
     test_html_escape();
     test_ago_edges();
     test_fw_hash_from_version();
+    test_pairing_code();
+    test_valid_name();
     puts("test_web_util OK");
     return 0;
 }

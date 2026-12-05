@@ -115,3 +115,19 @@ bool rl_job_joins(const rl_job_t *j, lr_cmd_t cmd)
 {
     return j->active && j->cmd == (uint8_t)cmd;
 }
+
+int rl_slot_lowest_free(const bool in_use[], int n)
+{
+    for (int i = 0; i < n; i++) {
+        if (!in_use[i]) return i;
+    }
+    return -1;
+}
+
+bool rl_slot_migrate(const uint8_t key[16])
+{
+    for (int i = 0; i < 16; i++) {
+        if (key[i]) return true;
+    }
+    return false;
+}

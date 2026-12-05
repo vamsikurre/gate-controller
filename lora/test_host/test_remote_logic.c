@@ -96,6 +96,17 @@ static void test_settings_out_of_range_ignored(void)
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) assert(!rm_settings_valid(&bad[i]));
 }
 
+static void test_both_pressed(void)
+{
+    bool late[60] = { 0 };
+    for (int i = 50; i < 60; i++) late[i] = true;   /* second button at 250 ms (5 ms samples) */
+    assert(rm_both_pressed(late, 60, 3));
+    bool blip[60] = { 0 };
+    blip[10] = true;                                  /* 5 ms bounce */
+    assert(!rm_both_pressed(blip, 60, 3));
+    blink_is(RM_NOT_SET_UP, LED_PURPLE, 2, 600, 300);
+}
+
 int main(void)
 {
     test_led_table();
@@ -106,6 +117,7 @@ int main(void)
     test_presses_bounce_ignored();
     test_settings_valid();
     test_settings_out_of_range_ignored();
+    test_both_pressed();
     puts("test_remote_logic OK");
     return 0;
 }

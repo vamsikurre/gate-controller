@@ -12,6 +12,7 @@ led_blink_t rm_led_for(int outcome)
     case LR_RES_UNREACHABLE: return (led_blink_t){ LED_R,      4, 80, 80 };
     case RM_BATT_LOW:        return (led_blink_t){ LED_PURPLE, 1, 300, 0 };
     case RM_BATT_CUTOFF:     return (led_blink_t){ LED_PURPLE, 3, 150, 150 };
+    case RM_NOT_SET_UP:      return (led_blink_t){ LED_PURPLE, 2, 600, 300 };
     case RM_NO_REPLY:
     default:                 return (led_blink_t){ LED_R,      1, 2000, 0 };
     }
@@ -47,4 +48,14 @@ int rm_count_presses(const bool *pressed, size_t n, size_t debounce)
 bool rm_settings_valid(const rm_settings_t *s)
 {
     return s->ver >= 1 && s->tx_dbm >= 2 && s->tx_dbm <= 22 && s->dclick_ms >= 200 && s->dclick_ms <= 1000;
+}
+
+bool rm_both_pressed(const bool *other, size_t n, size_t debounce)
+{
+    size_t run = 0;
+    for (size_t i = 0; i < n; i++) {
+        run = other[i] ? run + 1 : 0;
+        if (run >= debounce) return true;
+    }
+    return false;
 }

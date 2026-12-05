@@ -25,6 +25,7 @@ typedef struct {
 #define RM_NO_REPLY    100   /* relay never answered                     */
 #define RM_BATT_LOW    101   /* appended after any other pattern         */
 #define RM_BATT_CUTOFF 102   /* battery too low to transmit              */
+#define RM_NOT_SET_UP  103   /* no id/key stored: pair it from the relay */
 
 /* Blink pattern for an lr_result_t or RM_* outcome (spec LED table). */
 led_blink_t rm_led_for(int outcome);
@@ -50,3 +51,7 @@ typedef struct {
 #define RM_SETTINGS_DEFAULT { 0, 20, 400 }    /* LORA_POWER_DBM, DOUBLE_CLICK_MS */
 
 bool rm_settings_valid(const rm_settings_t *s);   /* ver 1..255, tx 2..22, dclick 200..1000 */
+
+/* Both-buttons press: true once `other` (the button that did not wake us) is held
+ * for >= debounce consecutive samples anywhere in the window. */
+bool rm_both_pressed(const bool *other, size_t n, size_t debounce);

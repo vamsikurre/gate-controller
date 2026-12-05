@@ -19,6 +19,11 @@ bool wu_valid_ip(const char *s);         /* a.b.c.d (each 0-255), optional :port
 bool wu_valid_link_key(const char *s);   /* exactly 32 hex chars */
 bool wu_parse_key(const char *s, uint8_t out[16]);   /* exactly 32 hex chars, either case */
 void wu_key_hex(const uint8_t key[16], char out[33]);
+#define WU_PAIRING_LEN 37   /* up to 3 rid digits (uint8_t) + "-" + 32 hex + NUL */
+/* Pairing code "<rid>-<32 hex>", rid 1..16 without leading zeros; surrounding whitespace ignored. */
+bool wu_parse_pairing(const char *s, uint8_t *rid, uint8_t key[16]);
+void wu_pairing_code(uint8_t rid, const uint8_t key[16], char out[WU_PAIRING_LEN]);
+bool wu_valid_name(const char *s);       /* remote name: 1..24 bytes, no control chars */
 void wu_key_c_array(const uint8_t key[16], char *out, size_t cap);   /* "{ 0x1a, 0x2b, ... }" */
 bool wu_valid_ssid(const char *s);       /* 1..32 bytes */
 bool wu_valid_wifi_pass(const char *s);  /* "" or 8..63 bytes */

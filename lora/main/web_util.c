@@ -226,3 +226,41 @@ void wu_fw_hex(const uint8_t fw[4], char out[9])
     }
     for (int i = 0; i < 4; i++) sprintf(out + 2 * i, "%02x", fw[i]);
 }
+
+bool wu_parse_pairing(const char *s, uint8_t *rid, uint8_t key[16])
+{
+    while (isspace((unsigned char)*s)) s++;
+    size_t n = strlen(s);
+    while (n && isspace((unsigned char)s[n - 1])) n--;
+    char buf[WU_PAIRING_LEN];
+    if (n >= sizeof buf) return false;
+    memcpy(buf, s, n);
+    buf[n] = '\0';
+    char *dash = strchr(buf, '-');
+    if (!dash || dash == buf || dash - buf > 2 || buf[0] == '0') return false;
+    int v = 0;
+    for (char *p = buf; p < dash; p++) {
+        if (!isdigit((unsigned char)*p)) return false;
+        v = v * 10 + (*p - '0');
+    }
+    if (v < 1 || v > 16 || !wu_parse_key(dash + 1, key)) return false;
+    *rid = (uint8_t)v;
+    return true;
+}
+
+void wu_pairing_code(uint8_t rid, const uint8_t key[16], char out[WU_PAIRING_LEN])
+{
+    char hex[33];
+    wu_key_hex(key, hex);
+    snprintf(out, WU_PAIRING_LEN, "%u-%s", (unsigned)rid, hex);
+}
+
+bool wu_valid_name(const char *s)
+{
+    size_t n = strlen(s);
+    if (n < 1 || n > 24) return false;
+    for (size_t i = 0; i < n; i++) {
+        if ((unsigned char)s[i] < 0x20 || s[i] == 0x7f) return false;
+    }
+    return true;
+}
