@@ -244,6 +244,7 @@ static int run(lr_gate_t gate, lr_cmd_t cmd, uint16_t batt_mv)
 
 void remote_main(void)
 {
+    led_init();                                         /* first: blue sits on UART0 TX, which glows until driven low */
     settings_load();
     radio_pins_release();
     buttons_init();
@@ -262,7 +263,6 @@ void remote_main(void)
         }
         presses = rm_count_presses(s, n, 3);
     }
-    led_init();
 
     if (!by_button) {                                   /* power-on, reset, flash, stuck-button timer */
         ESP_LOGI(TAG, "remote %d ready", RID);

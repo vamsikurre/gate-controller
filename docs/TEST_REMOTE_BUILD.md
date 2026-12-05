@@ -56,6 +56,10 @@ Only the right column and GND are used; the parts sit to the right of the XIAO.
 | D4 | 150 Ω → LED red anode (61-238 pad 5) | |
 | D5 | 220 Ω → LED green anode (pad 4) | |
 | D6 | 47 Ω → LED blue anode (pad 6) | |
+
+Keep blue on D6: D6 is the chip's UART TX, which lights whatever is on it for a moment at
+every wake, before any code runs (a faint blue blink before each result is normal). On green it
+looks like an extra green flash on every press.
 | GND | GND rail | LED cathodes: 61-238 pads 1, 2, 3 tied together (5 mm: the longest leg) |
 
 ### LED pinout: Everlight 61-238/RSGCBKC-B02/ET (the 5050)

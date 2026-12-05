@@ -35,7 +35,7 @@
 #define PIN_BATT_ADC    4          /* D3: 220k/220k divider from BAT+, ADC1 ch3 */
 #define PIN_LED_R       5          /* D4 */
 #define PIN_LED_G       6          /* D5 */
-#define PIN_LED_B       43         /* D6 (UART0 TX: flickers at boot, harmless) */
+#define PIN_LED_B       43         /* D6 (UART0 TX: faint blink at every wake, before any code runs; keep the dim blue here) */
 
 /* Timing (spec / plan Global Constraints) */
 #define DOUBLE_CLICK_MS      400
