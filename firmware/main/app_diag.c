@@ -438,9 +438,25 @@ static esp_err_t ap_hidden_save(bool hidden)
  * one tap. A bare GET would let any web page or link preview fire it, so the
  * link carries a random per-node key (made once, kept in NVS). It adds no
  * reach beyond the LAN page, which already has the buttons without a login.
- * ponytail: no rotate button; erase NVS key "link_key" via OTA if a link leaks.
+ * The page's "New link key" button (POST /linkkey) rotates it if a link leaks.
  * --------------------------------------------------------------- */
 static char s_link_key[33];
+
+/* A fresh random key, saved to NVS before anyone sees it: false (and `out` empty) if it
+ * could not be saved, so a key that dies on reboot is never handed out. */
+static bool link_key_new(nvs_handle_t h, char out[33])
+{
+    uint8_t raw[16];
+    esp_fill_random(raw, sizeof(raw));
+    for (size_t i = 0; i < sizeof(raw); i++) {
+        snprintf(out + i * 2, 3, "%02x", raw[i]);
+    }
+    if (nvs_set_str(h, DIAG_NVS_LINK_KEY, out) != ESP_OK || nvs_commit(h) != ESP_OK) {
+        out[0] = '\0';
+        return false;
+    }
+    return true;
+}
 
 static void link_key_load(void)
 {
@@ -451,15 +467,7 @@ static void link_key_load(void)
     }
     if (nvs_get_str(h, DIAG_NVS_LINK_KEY, s_link_key, &n) != ESP_OK ||
         strlen(s_link_key) != 32) {
-        uint8_t raw[16];
-        esp_fill_random(raw, sizeof(raw));
-        for (size_t i = 0; i < sizeof(raw); i++) {
-            snprintf(s_link_key + i * 2, 3, "%02x", raw[i]);
-        }
-        if (nvs_set_str(h, DIAG_NVS_LINK_KEY, s_link_key) != ESP_OK ||
-            nvs_commit(h) != ESP_OK) {
-            s_link_key[0] = '\0';    /* never hand out a key that dies on reboot */
-        }
+        link_key_new(h, s_link_key);
     }
     nvs_close(h);
 }
@@ -773,6 +781,10 @@ static esp_err_t root_get(httpd_req_t *req)
                        "<a href='http://" IPSTR "/go?c=open&amp;k=%s'>Open</a> &middot; "
                        "<a href='http://" IPSTR "/go?c=close&amp;k=%s'>Close</a></td></tr>",
                   IP2STR(&ip.ip), s_link_key, IP2STR(&ip.ip), s_link_key);
+            CHUNK_BIG(req, "<tr><td>Link key</td><td><form method=post action='/linkkey' style='display:inline' "
+                       "onsubmit=\"return confirm('Old one-tap links and the LoRa relay stop working until "
+                       "you give them the new key. Continue?')\"><input type=hidden name=t value='%s'>"
+                       "<button>New link key</button></form></td></tr>", s_token);
         }
     }
     CHUNK(req, "<tr><td>RainMaker MQTT</td><td><b>%s</b></td></tr>",
@@ -1264,6 +1276,36 @@ static void reboot_task(void *arg)
     esp_restart();
 }
 
+/* "New link key": the old key stops working at once (/go and /status). */
+static esp_err_t linkkey_post(httpd_req_t *req)
+{
+    char body[64], k[sizeof(s_link_key)];
+    if (!body_ok(req, body, sizeof(body))) {
+        httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "bad token");
+        return ESP_FAIL;
+    }
+    nvs_handle_t h;
+    bool ok = nvs_open(DIAG_NVS_NS, NVS_READWRITE, &h) == ESP_OK;
+    if (ok) {
+        ok = link_key_new(h, k);
+        nvs_close(h);
+    }
+    if (ok) {
+        memcpy(s_link_key, k, sizeof(s_link_key));    /* /go and /status run in this httpd task too */
+        ESP_LOGW(TAG, "Link key rotated from the local page");
+    }
+    memset(k, 0, sizeof(k));
+    send_page_head(req);
+    httpd_resp_sendstr_chunk(req, ok
+        ? "<p>New link key made; the old one no longer works.</p>"
+          "<p>Copy the new one-tap links from the status page, and enter the new key "
+          "(the part after <code>k=</code>) on the LoRa relay page under Gates, then press Test.</p>"
+          "<p><a class=btn href='/'>Back</a></p>"
+        : "<p>Could not save a new key: the old one still works.</p><p><a class=btn href='/'>Back</a></p>");
+    httpd_resp_sendstr_chunk(req, NULL);
+    return ESP_OK;
+}
+
 static esp_err_t reboot_post(httpd_req_t *req)
 {
     char body[64];
@@ -1418,7 +1460,7 @@ void diag_start(const char *name)
 
     httpd_config_t hcfg = HTTPD_DEFAULT_CONFIG();
     hcfg.lru_purge_enable = true;
-    hcfg.max_uri_handlers = 12;
+    hcfg.max_uri_handlers = 13;
     /* esp_http_server reserves 3 more sockets on top of this, so the default 7
      * lays claim to the whole lwIP pool and leaves nothing for MQTT or the OTA
      * download - which is exactly how an OTA fails with ESP_ERR_HTTP_CONNECT.
@@ -1442,6 +1484,7 @@ void diag_start(const char *name)
         { .uri = "/autoclose", .method = HTTP_POST, .handler = autoclose_post },
         { .uri = "/aphide", .method = HTTP_POST, .handler = aphide_post },
         { .uri = "/reboot", .method = HTTP_POST, .handler = reboot_post },
+        { .uri = "/linkkey", .method = HTTP_POST, .handler = linkkey_post },
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
         httpd_register_uri_handler(s_httpd, &uris[i]);
