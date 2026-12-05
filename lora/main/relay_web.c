@@ -18,6 +18,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "relay_config.h"
+#include "relay_logic.h"
 #include "relay_web.h"
 #include "remote_logic.h"
 #include "web_util.h"
@@ -186,7 +187,8 @@ static void remote_card(httpd_req_t *req, int rid, const relay_cfg_t *c, time_t 
             snprintf(when, sizeof when, "before last reboot");
         }
     }
-    out(req, "<div class=card><b>Remote %d</b> %s<br>", rid,
+    char en[80];
+    out(req, "<div class=card><b>%s</b> <span class=muted>#%d</span> %s<br>", esc(c->rname[rid - 1], en, sizeof en), rid,
         c->renabled[rid - 1] ? "<span class=ok>enabled</span>" : "<span class=low>DISABLED</span>");
     if (r.seen) {
         rm_batt_t b = rm_batt_classify(r.batt_mv);
@@ -212,13 +214,20 @@ static void remote_card(httpd_req_t *req, int rid, const relay_cfg_t *c, time_t 
     out(req, "<input type=hidden name=r value=%d><input type=hidden name=a value=%s>"
              "<button>%s</button></form>", rid, c->renabled[rid - 1] ? "disable" : "enable",
         c->renabled[rid - 1] ? "Disable" : "Enable");
-    out(req, "<form method=post action=/remote onsubmit=\"return confirm('Remote %d will stop working until it is reflashed with the new key. Continue?')\">", rid);
+    out(req, "<form method=post action=/remote onsubmit=\"return confirm('This remote stops working until it is paired again with the new code. Continue?')\">");
     hidden_token(req);
     out(req, "<input type=hidden name=r value=%d><input type=hidden name=a value=newkey><button>New key</button></form>", rid);
     out(req, "<form method=post action=/remote>");
     hidden_token(req);
     out(req, "<input type=hidden name=r value=%d><input type=hidden name=a value=setkey>"
-             "<input type=text name=k placeholder='32 hex chars' maxlength=32> <button>Set key</button></form>", rid);
+             "<input type=text name=k placeholder='%d-&lt;32 hex&gt;' maxlength=40> <button>Set key</button></form>", rid, rid);
+    out(req, "<form method=post action=/remote>");
+    hidden_token(req);
+    out(req, "<input type=hidden name=r value=%d><input type=hidden name=a value=rename>"
+             "<input type=text name=n value='%s' maxlength=24> <button>Rename</button></form>", rid, en);
+    out(req, "<form method=post action=/remote onsubmit=\"return confirm('Remove this remote? It stops working and its number is freed.')\">");
+    hidden_token(req);
+    out(req, "<input type=hidden name=r value=%d><input type=hidden name=a value=remove><button>Remove</button></form>", rid);
 
     const rm_settings_t *w = &c->rset[rid - 1];
     const char *state = w->ver == 0 ? (r.sver != 0 ? "<span class=muted>not set here; the remote holds earlier settings</span>"
@@ -259,7 +268,15 @@ static esp_err_t root_get(httpd_req_t *req)
     }
 
     out(req, "<h2>Remotes</h2>");
-    for (int rid = 1; rid <= 2; rid++) remote_card(req, rid, &c, now, up);
+    int shown = 0;
+    for (int rid = 1; rid <= RELAY_MAX_REMOTES; rid++) {
+        if (c.ruse[rid - 1]) { remote_card(req, rid, &c, now, up); shown++; }
+    }
+    if (!shown) out(req, "<p class=muted>No remotes yet.</p>");
+    out(req, "<div class=card><form method=post action=/remote>");
+    hidden_token(req);
+    out(req, "<input type=hidden name=a value=add>Add remote: <input type=text name=n placeholder='name, e.g. Amma' maxlength=24 required> "
+             "<button>Add</button></form></div>");
 
     out(req, "<h2>Gates</h2>");
     for (int g = 0; g < 2; g++) {
@@ -300,32 +317,103 @@ static esp_err_t root_get(httpd_req_t *req)
 
 /* ------------------------------------------------------------------ POSTs */
 
+/* One-off page with a remote's pairing code: the only place the key is ever shown. */
+static esp_err_t pairing_page(httpd_req_t *req, int rid, const char *name, const uint8_t key[16])
+{
+    char code[WU_PAIRING_LEN], en[80];
+    wu_pairing_code((uint8_t)rid, key, code);
+    page_start(req, "Pairing code");
+    out(req, "<h1>Pairing code for %s</h1><div class=card>", esc(name, en, sizeof en));
+    out(req, "<p><input type=text id=pc value='%s' readonly style='width:22em'> "
+             "<button onclick=\"var e=document.getElementById('pc');e.select();document.execCommand('copy')\">Copy</button></p>", code);
+    out(req, "<p class=low>Shown only this once.</p>"
+             "<ol><li>On the remote, hold OPEN and CLOSE together until the light turns cyan.</li>"
+             "<li>On your phone, join Wi-Fi GateRemote-XXXX.</li>"
+             "<li>Open http://192.168.4.1 and paste this code.</li></ol>"
+             "<p><a href=/>Back to the relay page</a></p></div></body></html>");
+    return httpd_resp_sendstr_chunk(req, NULL);
+}
+
 static esp_err_t remote_post(httpd_req_t *req)
 {
-    char body[BODY_MAX], a[12], k[40];
+    char body[BODY_MAX], a[12], k[48], n[64];
     if (!post_ok(req, body, sizeof body)) return ESP_OK;
-    int rid = form_int(body, "r", 1, 2, 0);
-    if (!rid || !wu_form_get(body, "a", a, sizeof a)) {
+    if (!wu_form_get(body, "a", a, sizeof a)) {
         flash(true, "Bad request.");
         return back_home(req);
     }
     relay_cfg_t c;
     cfg_get(&c);
+    if (!strcmp(a, "add")) {
+        if (!wu_form_get(body, "n", n, sizeof n) || !wu_valid_name(n)) {
+            flash(true, "Name must be 1-24 characters.");
+            return back_home(req);
+        }
+        int i = rl_slot_lowest_free(c.ruse, RELAY_MAX_REMOTES);
+        if (i < 0) {
+            flash(true, "All %d remote slots are in use.", RELAY_MAX_REMOTES);
+            return back_home(req);
+        }
+        rm_settings_t def = RM_SETTINGS_DEFAULT;
+        uint8_t key[16];
+        esp_fill_random(key, sizeof key);
+        memcpy(c.rkey[i], key, 16);
+        c.ruse[i] = c.renabled[i] = true;
+        strcpy(c.rname[i], n);
+        c.rset[i] = def;
+        if (!cfg_set(&c)) {
+            flash(true, "Could not save.");
+            return back_home(req);
+        }
+        rec_clear(i + 1);
+        ESP_LOGW(TAG, "remote %d added", i + 1);
+        return pairing_page(req, i + 1, n, key);
+    }
+    int rid = form_int(body, "r", 1, RELAY_MAX_REMOTES, 0);
+    if (!rid || !c.ruse[rid - 1]) {
+        flash(true, "Bad request.");
+        return back_home(req);
+    }
+    const char *nm = c.rname[rid - 1];
     if (!strcmp(a, "enable") || !strcmp(a, "disable")) {
         c.renabled[rid - 1] = !strcmp(a, "enable");
         bool ok = cfg_set(&c);
-        flash(!ok, ok ? "Remote %d %sd." : "Could not save.", rid, a);
+        flash(!ok, ok ? "%s %sd." : "Could not save.", nm, a);
+        return back_home(req);
+    }
+    if (!strcmp(a, "rename")) {
+        if (!wu_form_get(body, "n", n, sizeof n) || !wu_valid_name(n)) {
+            flash(true, "Name must be 1-24 characters.");
+            return back_home(req);
+        }
+        strcpy(c.rname[rid - 1], n);
+        bool ok = cfg_set(&c);
+        flash(!ok, ok ? "Renamed to %s." : "Could not save.", n);
+        return back_home(req);
+    }
+    if (!strcmp(a, "remove")) {
+        char was[25];
+        strcpy(was, nm);
+        rm_settings_t def = RM_SETTINGS_DEFAULT;
+        memset(c.rkey[rid - 1], 0, 16);
+        c.ruse[rid - 1] = false;
+        c.renabled[rid - 1] = true;
+        c.rname[rid - 1][0] = 0;
+        c.rset[rid - 1] = def;
+        bool ok = cfg_set(&c);
+        if (ok) rec_clear(rid);
+        flash(!ok, ok ? "%s removed." : "Could not save.", was);
         return back_home(req);
     }
     if (!strcmp(a, "setkey")) {
-        uint8_t key[16];
-        if (!wu_form_get(body, "k", k, sizeof k) || !wu_parse_key(k, key)) {
-            flash(true, "Key must be exactly 32 hex characters (no spaces, no 0x).");
+        uint8_t key[16], got;
+        if (!wu_form_get(body, "k", k, sizeof k) || !wu_parse_pairing(k, &got, key) || got != rid) {
+            flash(true, "Enter this remote's pairing code: %d- followed by 32 hex characters.", rid);
             return back_home(req);
         }
         memcpy(c.rkey[rid - 1], key, 16);
         bool ok = cfg_set(&c);
-        flash(!ok, ok ? "Remote %d key set." : "Could not save.", rid);
+        flash(!ok, ok ? "%s key set." : "Could not save.", nm);
         return back_home(req);
     }
     if (!strcmp(a, "newkey")) {
@@ -336,18 +424,8 @@ static esp_err_t remote_post(httpd_req_t *req)
             flash(true, "Could not save.");
             return back_home(req);
         }
-        char arr[120], hex[33];
-        wu_key_c_array(key, arr, sizeof arr);
-        wu_key_hex(key, hex);
-        page_start(req, "New key");
-        out(req, "<h1>New key for remote %d</h1><div class=card><p class=low>This is the only time it is shown.</p>"
-                 "<p>Remote %d no longer works until it is reflashed with this key. In <code>lora/main/secrets.h</code> "
-                 "replace slot %d of <code>REMOTE_KEYS</code> with:</p>", rid, rid, rid - 1);
-        out(req, "<p><code>%s</code></p>", arr);
-        out(req, "<p class=muted>Same key as hex (for Set key): <code>%s</code></p>"
-                 "<p><a href=/>Back to the relay page</a></p></div></body></html>", hex);
         ESP_LOGW(TAG, "remote %d: new key issued", rid);
-        return httpd_resp_sendstr_chunk(req, NULL);
+        return pairing_page(req, rid, c.rname[rid - 1], key);
     }
     flash(true, "Unknown action.");
     return back_home(req);
@@ -357,7 +435,7 @@ static esp_err_t rset_post(httpd_req_t *req)
 {
     char body[BODY_MAX];
     if (!post_ok(req, body, sizeof body)) return ESP_OK;
-    int rid = form_int(body, "r", 1, 2, 0);
+    int rid = form_int(body, "r", 1, RELAY_MAX_REMOTES, 0);
     int dbm = form_int(body, "dbm", 2, 22, 0);
     int dc = form_int(body, "dc", 200, 1000, 0);
     if (!rid || !dbm || !dc) {
@@ -366,6 +444,10 @@ static esp_err_t rset_post(httpd_req_t *req)
     }
     relay_cfg_t c;
     cfg_get(&c);
+    if (!c.ruse[rid - 1]) {
+        flash(true, "Bad request.");
+        return back_home(req);
+    }
     rm_settings_t *w = &c.rset[rid - 1];
     /* new version, picked up on the remote's next press. The first one is random so a remote
      * still holding settings from before a relay wipe is unlikely to match it by chance. */
