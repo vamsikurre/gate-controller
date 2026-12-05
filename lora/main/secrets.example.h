@@ -9,6 +9,10 @@
 /* Relay only: password for the relay's web page and its fallback hotspot (>= 8 chars) */
 #define RELAY_PAGE_PASS "change-me-123"
 
+/* Remote only: password of a remote's setup hotspot GateRemote-XXXX (8-63 chars).
+ * Leave it out to use RELAY_PAGE_PASS. */
+#define REMOTE_SETUP_PASS "change-me-456"
+
 /* Relay only: house Wi-Fi */
 #define WIFI_SSID "your-ssid"
 #define WIFI_PASS "your-password"
