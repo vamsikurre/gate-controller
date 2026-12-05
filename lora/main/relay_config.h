@@ -2,7 +2,9 @@
  * relay_config.h — relay settings and per-remote records, kept in NVS.
  * First boot (or a missing key) takes values from secrets.h; after that the
  * stored values win. cfg_reset() puts Wi-Fi, gates and TX power back to secrets.h;
- * remote keys, enable flags and records are kept (revocation stays revoked).
+ * remote keys, names, in-use and enable flags and records are kept (revocation stays revoked).
+ * A removed remote is saved as an unused slot with a zero key, never erased: an erased
+ * key would fall back to REMOTE_KEYS and bring slot 1 or 2 back.
  */
 #pragma once
 
@@ -12,13 +14,17 @@
 #include "proto.h"
 #include "remote_logic.h"
 
+#define RELAY_MAX_REMOTES 16   /* remote ids 1..16; 0 is the relay's console */
+
 typedef struct {
     char    wifi_ssid[33], wifi_pass[64];
     char    gate_ip[2][40], gate_key[2][33];
-    uint8_t rkey[2][LR_KEY_LEN];
-    bool    renabled[2];
+    uint8_t rkey[RELAY_MAX_REMOTES][LR_KEY_LEN];
+    bool    renabled[RELAY_MAX_REMOTES];
+    bool    ruse[RELAY_MAX_REMOTES];           /* slot holds a paired remote */
+    char    rname[RELAY_MAX_REMOTES][25];      /* 1..24 bytes when in use */
     int8_t  tx_dbm;
-    rm_settings_t rset[2];   /* wanted per-remote settings; ver 0 = never set */
+    rm_settings_t rset[RELAY_MAX_REMOTES];   /* wanted per-remote settings; ver 0 = never set */
 } relay_cfg_t;
 
 typedef struct {
@@ -42,6 +48,7 @@ void rec_hello(int rid, uint16_t batt_mv, uint8_t sver, const uint8_t fw[4], flo
 void rec_cmd(int rid, uint8_t gate, uint8_t cmd);
 void rec_result(int rid, uint8_t result);   /* also persists the record */
 void rec_get(int rid, remote_rec_t *out);
+void rec_clear(int rid);                    /* forget a removed remote's record (persisted) */
 
 const char *cfg_page_pass(void);         /* RELAY_PAGE_PASS from secrets.h (static) */
 

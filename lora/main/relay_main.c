@@ -38,7 +38,7 @@
 
 static const char *TAG = "relay";
 
-#define NUM_REMOTES 2
+#define NUM_REMOTES RELAY_MAX_REMOTES
 #define CONSOLE_RID 0
 
 typedef struct {               /* radio task -> gate task */
@@ -70,7 +70,7 @@ static bool key_for(int rid, uint8_t out[LR_KEY_LEN])
     if (rid < 1 || rid > NUM_REMOTES) return false;
     relay_cfg_t c;
     cfg_get(&c);
-    if (!c.renabled[rid - 1]) return false;
+    if (!c.ruse[rid - 1] || !c.renabled[rid - 1]) return false;
     memcpy(out, c.rkey[rid - 1], LR_KEY_LEN);
     return true;
 }
@@ -468,6 +468,6 @@ void relay_main(void)
         s_gate_q[g] = xQueueCreate(4, sizeof(gate_req_t));
         xTaskCreate(gate_task, g ? "gate_back" : "gate_front", 6144, (void *)(intptr_t)g, 5, NULL);
     }
-    xTaskCreate(radio_task, "radio", 4096, NULL, 6, NULL);
+    xTaskCreate(radio_task, "radio", 6144, NULL, 6, NULL);   /* holds relay_cfg_t copies (~1.2 KB) */
     console_start();
 }
