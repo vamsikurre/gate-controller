@@ -39,6 +39,18 @@ static void test_batt_unknown_is_ok(void)
     assert(rm_batt_classify(999) == RM_BATT_OK);
 }
 
+/* LiPo voltage -> rough charge %: 0 at the 3.3 V cutoff, 100 at 4.2 V, interpolated, clamped. */
+static void test_batt_percent(void)
+{
+    assert(rm_batt_percent(4250) == 100);
+    assert(rm_batt_percent(4200) == 100);
+    assert(rm_batt_percent(3840) == 50);
+    assert(rm_batt_percent(3760) > 20 && rm_batt_percent(3760) < 35);   /* bench board: 3.76 V */
+    assert(rm_batt_percent(3300) == 0);
+    assert(rm_batt_percent(3000) == 0);
+    for (uint32_t mv = 3300; mv < 4200; mv += 10) assert(rm_batt_percent(mv) <= rm_batt_percent(mv + 10));
+}
+
 static void test_batt_thresholds(void)
 {
     assert(rm_batt_classify(1000) == RM_BATT_CUTOFF_STATE);
@@ -121,6 +133,7 @@ int main(void)
     test_led_table();
     test_batt_unknown_is_ok();
     test_batt_thresholds();
+    test_batt_percent();
     test_presses_single();
     test_presses_double();
     test_presses_bounce_ignored();

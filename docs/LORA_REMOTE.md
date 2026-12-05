@@ -125,8 +125,10 @@ the router like the gates). Any user name, password = `RELAY_PAGE_PASS` from
 `secrets.h`. If the relay cannot join Wi-Fi for 60 s it also runs a hotspot
 **LoRa-Relay** (same password): join it and open `http://192.168.4.1/`.
 
-- **Remotes**: last used (time, gate, command, result), battery (LOW below 3.5 V),
-  signal (RSSI / SNR of its last press). A sleeping remote can't be pinged: these
+- **Remotes**: a table with one row per remote: enabled, battery (% and volts; LOW below
+  3.5 V), last used (time, gate, command, result), signal (RSSI / SNR) and firmware. The %
+  is a rough LiPo estimate (0 % = 3.3 V cutoff, 100 % = 4.2 V). Below it, a card per
+  remote holds its buttons. A sleeping remote can't be pinged: these
   are from its last press.
   - **Add remote**: give it a name (e.g. a family member's); the relay takes the lowest
     free number (1-16), makes a key and shows the **pairing code** once.
@@ -138,7 +140,7 @@ the router like the gates). Any user name, password = `RELAY_PAGE_PASS` from
   - **Rename** / **Remove**: Remove forgets the key and frees the number for the next
     remote added.
 - **Firmware**: the header shows the relay's build (`git describe`, e.g. `64da11a`, with
-  `-dirty` if built from uncommitted changes); each remote card shows the commit the
+  `-dirty` if built from uncommitted changes); the remotes table shows the commit the
   remote reported on its last press and whether it matches the relay. Remotes and
   relay must run matching firmware when the radio messages change.
 - **Gates**: IP and link key per gate, **Test** calls the gate's `/status`. Changing

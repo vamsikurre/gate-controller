@@ -36,6 +36,10 @@ typedef enum { RM_BATT_OK, RM_BATT_LOW_STATE, RM_BATT_CUTOFF_STATE } rm_batt_t;
  * < 3300 mV: CUTOFF. < 3500 mV: LOW. Else OK. */
 rm_batt_t rm_batt_classify(uint32_t mv);
 
+/* Rough LiPo charge 0..100 % from a press-time reading: 0 at the 3.3 V cutoff, 100 at 4.2 V,
+ * along a typical LiPo discharge curve (flat around 3.7-3.9 V, so the middle is coarse). */
+int rm_batt_percent(uint32_t mv);
+
 /* Presses in a sampled button trace (true = pressed). The trace starts with the
  * wake press already held, which counts as press 1. A level change counts only
  * once it holds for >= debounce samples. */

@@ -26,6 +26,23 @@ rm_batt_t rm_batt_classify(uint32_t mv)
     return RM_BATT_OK;
 }
 
+int rm_batt_percent(uint32_t mv)
+{
+    static const uint16_t curve[][2] = {   /* mV, % */
+        { 3300, 0 }, { 3610, 5 }, { 3690, 10 }, { 3730, 20 }, { 3770, 30 }, { 3800, 40 },
+        { 3840, 50 }, { 3870, 60 }, { 3950, 70 }, { 4020, 80 }, { 4110, 90 }, { 4200, 100 },
+    };
+    const size_t n = sizeof curve / sizeof curve[0];
+    if (mv <= curve[0][0]) return 0;
+    for (size_t i = 1; i < n; i++) {
+        if (mv <= curve[i][0]) {
+            uint32_t x0 = curve[i - 1][0], x1 = curve[i][0], y0 = curve[i - 1][1], y1 = curve[i][1];
+            return (int)(y0 + (y1 - y0) * (mv - x0) / (x1 - x0));
+        }
+    }
+    return 100;
+}
+
 int rm_count_presses(const bool *pressed, size_t n, size_t debounce)
 {
     bool stable = true;     /* the wake press */

@@ -153,7 +153,10 @@ static void page_start(httpd_req_t *req, const char *title)
              ".msg{padding:8px;border-radius:6px;background:#e8f4e8}.err{background:#fbe3e3}"
              "input[type=text],input[type=password],input[type=number]{width:12em}"
              "form{display:inline-block;margin:4px 6px 4px 0}button{padding:4px 10px}"
-             "code{word-break:break-all}</style></head><body>");
+             "code{word-break:break-all}.tw{overflow-x:auto}"
+             "table{border-collapse:collapse;background:#fff;width:100%}"
+             "th,td{border:1px solid #ddd;padding:5px 7px;text-align:left;vertical-align:top;font-size:.92em}"
+             "th{background:#f0f0f0}</style></head><body>");
 }
 
 static void hidden_token(httpd_req_t *req)
@@ -163,52 +166,62 @@ static void hidden_token(httpd_req_t *req)
 
 /* ------------------------------------------------------------------ GET / */
 
-static void remote_card(httpd_req_t *req, int rid, const relay_cfg_t *c, time_t now, int64_t up)
+/* One row of the remotes table: everything heard from the remote on its last press. */
+static void remote_row(httpd_req_t *req, int rid, const relay_cfg_t *c, time_t now, int64_t up)
 {
     remote_rec_t r;
     rec_get(rid, &r);
-    char when[64] = "never", ago[24];
-    if (r.seen) {
-        if (r.last_time) {
-            struct tm tm;
-            time_t t = (time_t)r.last_time;
-            localtime_r(&t, &tm);
-            strftime(when, sizeof when, "%d %b %H:%M", &tm);
-            if (now >= SYNCED_EPOCH) {
-                wu_ago(r.last_time, now, ago, sizeof ago);
-                strncat(when, " (", sizeof when - strlen(when) - 1);
-                strncat(when, ago, sizeof when - strlen(when) - 1);
-                strncat(when, ")", sizeof when - strlen(when) - 1);
-            }
-        } else if (r.last_uptime_s >= 0 && r.last_uptime_s <= up) {
-            wu_ago(r.last_uptime_s, up, ago, sizeof ago);
-            snprintf(when, sizeof when, "%s (since boot)", ago);
-        } else {
-            snprintf(when, sizeof when, "before last reboot");
-        }
-    }
-    char en[80];
-    out(req, "<div class=card><b>%s</b> <span class=muted>#%d</span> %s<br>", esc(c->rname[rid - 1], en, sizeof en), rid,
+    char en[24 * 6 + 1];
+    out(req, "<tr><td><b>%s</b> <span class=muted>#%d</span></td><td>%s</td>", esc(c->rname[rid - 1], en, sizeof en), rid,
         c->renabled[rid - 1] ? "<span class=ok>enabled</span>" : "<span class=low>DISABLED</span>");
-    if (r.seen) {
-        rm_batt_t b = rm_batt_classify(r.batt_mv);
-        const char *bl = r.batt_mv < 1000 ? "<span class=muted>no reading</span>"
-                       : b == RM_BATT_CUTOFF_STATE ? "<span class=low>CUTOFF</span>"
-                       : b == RM_BATT_LOW_STATE ? "<span class=low>LOW</span>" : "";
-        out(req, "Last used: %s &middot; %s %s &rarr; %s<br>", when, GATE_NAME[r.gate & 1],
-            CMD_NAME[r.cmd < 3 ? r.cmd : 0], RES_NAME[r.result < 8 ? r.result : 0]);
-        out(req, "Battery: %u.%02u V %s &middot; Signal: %d dBm / %d dB SNR<br>",
-            r.batt_mv / 1000, (r.batt_mv % 1000) / 10, bl, r.rssi, r.snr);
-        uint8_t mine[4] = { 0 };
-        char fwhex[9];
-        wu_fw_hex(r.fw, fwhex);
-        bool known = wu_fw_from_version(esp_app_get_description()->version, mine) && (r.fw[0] | r.fw[1] | r.fw[2] | r.fw[3]);
-        out(req, "Firmware: <code>%s</code> %s<br>", fwhex,
-            !known ? "" : memcmp(mine, r.fw, 4) == 0 ? "<span class=ok>same as relay</span>"
-                                                     : "<span class=low>differs from relay</span>");
-    } else {
-        out(req, "<span class=muted>Not heard from since this relay was set up.</span><br>");
+    if (!r.seen) {
+        out(req, "<td colspan=4 class=muted>not heard from yet</td></tr>");
+        return;
     }
+    char when[96], ago[24];
+    if (r.last_time) {
+        struct tm tm;
+        time_t t = (time_t)r.last_time;
+        localtime_r(&t, &tm);
+        strftime(when, sizeof when, "%d %b %H:%M", &tm);
+        if (now >= SYNCED_EPOCH) {
+            wu_ago(r.last_time, now, ago, sizeof ago);
+            strncat(when, "<br><span class=muted>", sizeof when - strlen(when) - 1);
+            strncat(when, ago, sizeof when - strlen(when) - 1);
+            strncat(when, "</span>", sizeof when - strlen(when) - 1);
+        }
+    } else if (r.last_uptime_s >= 0 && r.last_uptime_s <= up) {
+        wu_ago(r.last_uptime_s, up, ago, sizeof ago);
+        snprintf(when, sizeof when, "%s (since boot)", ago);
+    } else {
+        snprintf(when, sizeof when, "before last reboot");
+    }
+    if (r.batt_mv < 1000) {
+        out(req, "<td class=muted>no reading</td>");
+    } else {
+        rm_batt_t b = rm_batt_classify(r.batt_mv);
+        out(req, "<td><b%s>%d%%</b> <span class=muted>%u.%02u V</span>%s</td>",
+            b == RM_BATT_OK ? "" : " class=low", rm_batt_percent(r.batt_mv), r.batt_mv / 1000, (r.batt_mv % 1000) / 10,
+            b == RM_BATT_CUTOFF_STATE ? " <span class=low>CUTOFF</span>" : b == RM_BATT_LOW_STATE ? " <span class=low>LOW</span>" : "");
+    }
+    out(req, "<td>%s<br>%s %s &rarr; %s</td><td>%d dBm<br><span class=muted>%d dB SNR</span></td>", when,
+        GATE_NAME[r.gate & 1], CMD_NAME[r.cmd < 3 ? r.cmd : 0], RES_NAME[r.result < 8 ? r.result : 0], r.rssi, r.snr);
+    uint8_t mine[4] = { 0 };
+    char fwhex[9];
+    wu_fw_hex(r.fw, fwhex);
+    bool known = wu_fw_from_version(esp_app_get_description()->version, mine) && (r.fw[0] | r.fw[1] | r.fw[2] | r.fw[3]);
+    out(req, "<td><code>%s</code>%s</td></tr>", fwhex,
+        !known ? "" : memcmp(mine, r.fw, 4) == 0 ? "<br><span class=ok>same as relay</span>"
+                                                 : "<br><span class=low>differs</span>");
+}
+
+/* A remote's controls: enable, keys, name and radio settings. */
+static void remote_card(httpd_req_t *req, int rid, const relay_cfg_t *c)
+{
+    remote_rec_t r;
+    rec_get(rid, &r);
+    char en[24 * 6 + 1];
+    out(req, "<div class=card><b>%s</b> <span class=muted>#%d</span><br>", esc(c->rname[rid - 1], en, sizeof en), rid);
     out(req, "<form method=post action=/remote>");
     hidden_token(req);
     out(req, "<input type=hidden name=r value=%d><input type=hidden name=a value=%s>"
@@ -270,9 +283,18 @@ static esp_err_t root_get(httpd_req_t *req)
     out(req, "<h2>Remotes</h2>");
     int shown = 0;
     for (int rid = 1; rid <= RELAY_MAX_REMOTES; rid++) {
-        if (c.ruse[rid - 1]) { remote_card(req, rid, &c, now, up); shown++; }
+        if (!c.ruse[rid - 1]) continue;
+        if (!shown++) out(req, "<div class=tw><table><tr><th>Remote</th><th>Status</th><th>Battery</th>"
+                               "<th>Last used</th><th>Signal</th><th>Firmware</th></tr>");
+        remote_row(req, rid, &c, now, up);
     }
-    if (!shown) out(req, "<p class=muted>No remotes yet.</p>");
+    if (shown) {
+        out(req, "</table></div><p class=muted>From each remote's last press: a sleeping remote can't be asked.</p>");
+        for (int rid = 1; rid <= RELAY_MAX_REMOTES; rid++)
+            if (c.ruse[rid - 1]) remote_card(req, rid, &c);
+    } else {
+        out(req, "<p class=muted>No remotes yet.</p>");
+    }
     out(req, "<div class=card><form method=post action=/remote>");
     hidden_token(req);
     out(req, "<input type=hidden name=a value=add>Add remote: <input type=text name=n placeholder='name, e.g. Amma' maxlength=24 required> "
