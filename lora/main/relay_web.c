@@ -290,11 +290,13 @@ static esp_err_t root_get(httpd_req_t *req)
         localtime_r(&now, &tm);
         strftime(clock, sizeof clock, "%d %b %Y %H:%M", &tm);
     }
-    char ver[64];
-    out(req, "<h1>LoRa Relay</h1><p class=muted>firmware <code>%s</code> &middot; %s &middot; %s</p>",
+    char ver[64], hs[64] = "";
+    int left = relay_ap_manual_left_s();
+    if (left > 0) snprintf(hs, sizeof hs, " &middot; hotspot LoRa-Relay on (buttons, %d min left)", (left + 59) / 60);
+    out(req, "<h1>LoRa Relay</h1><p class=muted>firmware <code>%s</code> &middot; %s &middot; %s%s</p>",
         esc(esp_app_get_description()->version, ver, sizeof ver), clock,
         relay_wifi_connected() ? "house Wi-Fi connected"
-        : relay_ap_active() ? "no house Wi-Fi: running hotspot LoRa-Relay" : "connecting to Wi-Fi...");
+        : relay_ap_active() ? "no house Wi-Fi: running hotspot LoRa-Relay" : "connecting to Wi-Fi...", hs);
     if (s_flash[0]) {
         out(req, "<p class='msg%s'>%s</p>", s_flash_err ? " err" : "", s_flash);
         s_flash[0] = '\0';

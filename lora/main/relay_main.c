@@ -298,13 +298,20 @@ static void radio_task(void *arg)
 #define AP_SSID        "LoRa-Relay"
 #define FALLBACK_US    (60LL * 1000 * 1000)
 #define AP_RETRY_US    (30LL * 1000 * 1000)
+#define AP_MANUAL_US   (10LL * 60 * 1000 * 1000)   /* both buttons held: hotspot for 10 min */
 
 static volatile bool s_connected, s_ap_on;
 static bool s_sntp_started;
-static esp_timer_handle_t s_fallback_timer, s_retry_timer;
+static esp_timer_handle_t s_fallback_timer, s_retry_timer, s_manual_timer;
+static volatile bool s_ap_manual;
+static int64_t s_manual_end_us;
 
 bool relay_wifi_connected(void) { return s_connected; }
 bool relay_ap_active(void) { return s_ap_on; }
+int relay_ap_manual_left_s(void)
+{
+    return s_ap_manual ? (int)((s_manual_end_us - esp_timer_get_time()) / 1000000) + 1 : 0;
+}
 
 static void ap_on(void)
 {
@@ -328,7 +335,8 @@ static void ap_on(void)
     }
     s_ap_on = true;
     esp_timer_start_periodic(s_retry_timer, AP_RETRY_US);
-    ESP_LOGW(TAG, "no Wi-Fi: hotspot %s up, page at http://192.168.4.1/", AP_SSID);
+    relay_buttons_set_ap(true);
+    ESP_LOGW(TAG, "hotspot %s up, page at http://192.168.4.1/", AP_SSID);
 }
 
 static void ap_off(void)
@@ -337,12 +345,43 @@ static void ap_off(void)
     esp_timer_stop(s_retry_timer);
     esp_wifi_set_mode(WIFI_MODE_STA);
     s_ap_on = false;
-    ESP_LOGI(TAG, "Wi-Fi back: hotspot off");
+    relay_buttons_set_ap(false);
+    ESP_LOGI(TAG, "hotspot off");
 }
 
 static void fallback_cb(void *arg)
 {
-    if (!s_connected) ap_on();
+    if (!s_connected) { ESP_LOGW(TAG, "no house Wi-Fi for 60 s"); ap_on(); }
+}
+
+/* Buttons' hotspot ends: drop it unless the house Wi-Fi is down (then it stays as the fallback). */
+static void manual_end(void)
+{
+    esp_timer_stop(s_manual_timer);
+    s_ap_manual = false;
+    if (s_connected) ap_off();
+}
+
+static void manual_cb(void *arg)
+{
+    ESP_LOGI(TAG, "buttons' hotspot: 10 min up");
+    manual_end();
+}
+
+/* Both buttons held: hotspot on for 10 min, or off again early. */
+static void relay_ap_toggle(void)
+{
+    if (s_ap_manual) {
+        ESP_LOGI(TAG, "buttons' hotspot off (buttons)");
+        manual_end();
+        return;
+    }
+    ap_on();
+    if (!s_ap_on) return;
+    s_ap_manual = true;
+    s_manual_end_us = esp_timer_get_time() + AP_MANUAL_US;
+    esp_timer_start_once(s_manual_timer, AP_MANUAL_US);
+    ESP_LOGI(TAG, "buttons' hotspot on for 10 min");
 }
 
 static void retry_cb(void *arg)
@@ -364,7 +403,7 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         ESP_LOGI(TAG, "Wi-Fi up: " IPSTR, IP2STR(&((ip_event_got_ip_t *)data)->ip_info.ip));
         s_connected = true;
         esp_timer_stop(s_fallback_timer);
-        ap_off();
+        if (!s_ap_manual) ap_off();
         if (!s_sntp_started) {
             esp_sntp_config_t sc = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
             esp_netif_sntp_init(&sc);
@@ -387,6 +426,8 @@ static void wifi_start(void)
     const esp_timer_create_args_t ra = { .callback = retry_cb, .name = "wifi_retry" };
     esp_timer_create(&fa, &s_fallback_timer);
     esp_timer_create(&ra, &s_retry_timer);
+    const esp_timer_create_args_t ma = { .callback = manual_cb, .name = "wifi_manual_ap" };
+    esp_timer_create(&ma, &s_manual_timer);
 
     relay_cfg_t c;
     cfg_get(&c);
@@ -409,11 +450,6 @@ static void local_cmd(int gate, lr_cmd_t cmd)
     rec_cmd(LOCAL_RID, (uint8_t)gate, (uint8_t)cmd);
     gate_req_t g = { .rid = LOCAL_RID, .cmd = (uint8_t)cmd };
     xQueueSend(s_gate_q[gate], &g, 0);
-}
-
-static void both_hold(void)
-{
-    ESP_LOGI(TAG, "both buttons held (hotspot toggle comes in Task 2)");
 }
 
 static int console_req(int argc, char **argv)
@@ -484,6 +520,6 @@ void relay_main(void)
         xTaskCreate(gate_task, g ? "gate_back" : "gate_front", 8192, (void *)(intptr_t)g, 5, NULL);
     }
     xTaskCreate(radio_task, "radio", 6144, NULL, 6, NULL);   /* holds relay_cfg_t copies (~1.2 KB) */
-    relay_buttons_start(local_cmd, both_hold);
+    relay_buttons_start(local_cmd, relay_ap_toggle);
     console_start();
 }
