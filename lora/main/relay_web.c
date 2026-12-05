@@ -13,6 +13,7 @@
 #include <time.h>
 #include "esp_app_desc.h"
 #include "esp_http_server.h"
+#include "esp_wifi.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_system.h"
@@ -335,7 +336,7 @@ static esp_err_t root_get(httpd_req_t *req)
     hidden_token(req);
     out(req, "SSID <input type=text name=ssid value='%s' maxlength=32> "
              "password <input type=password name=pass placeholder='(unchanged)' maxlength=63> "
-             "<button>Save</button></form><br><span class=muted>Applies after reboot. If the relay "
+             "<button>Save</button></form> <a href=/scan>Scan for networks</a><br><span class=muted>Applies after reboot. If the relay "
              "cannot join for 60 s it runs hotspot LoRa-Relay (page password) at http://192.168.4.1/</span></div>",
         esc(c.wifi_ssid, e2, sizeof e2));
 
@@ -585,6 +586,51 @@ static esp_err_t wifi_post(httpd_req_t *req)
     return back_home(req);
 }
 
+static int by_rssi_desc(const void *a, const void *b)
+{
+    return ((const wifi_ap_record_t *)b)->rssi - ((const wifi_ap_record_t *)a)->rssi;
+}
+
+/* Networks the relay can see: pick one, type its password, Save (same POST as the Wi-Fi card). */
+static esp_err_t scan_get(httpd_req_t *req)
+{
+    if (!authed(req)) return ESP_OK;
+    static wifi_ap_record_t recs[20];   /* httpd runs one request at a time */
+    uint16_t n = 0;
+    esp_err_t e = esp_wifi_scan_start(NULL, true);   /* blocking, ~2 s; briefly pauses the house link */
+    if (e == ESP_OK) {
+        n = sizeof recs / sizeof recs[0];
+        if (esp_wifi_scan_get_ap_records(&n, recs) != ESP_OK) n = 0;
+        qsort(recs, n, sizeof recs[0], by_rssi_desc);
+    }
+    page_start(req, "Wi-Fi networks");
+    out(req, "<h1>Wi-Fi networks</h1><div class=card>");
+    if (e != ESP_OK) {
+        out(req, "<p class=low>Scan failed (Wi-Fi busy connecting). Try again in a few seconds.</p>");
+    } else if (n == 0) {
+        out(req, "<p>No networks found.</p>");
+    } else {
+        out(req, "<form method=post action=/wifi>");
+        hidden_token(req);
+        out(req, "<select name=ssid>");
+        char e1[33 * 6];
+        for (uint16_t i = 0; i < n; i++) {
+            const char *ssid = (const char *)recs[i].ssid;
+            if (!ssid[0]) continue;                                   /* hidden */
+            bool dup = false;
+            for (uint16_t j = 0; j < i && !dup; j++) dup = strcmp(ssid, (const char *)recs[j].ssid) == 0;
+            if (dup) continue;                                        /* weaker copy of a mesh/extender */
+            esc(ssid, e1, sizeof e1);
+            out(req, "<option value='%s'>%s (%d dBm%s)</option>", e1, e1, recs[i].rssi,
+                recs[i].authmode == WIFI_AUTH_OPEN ? ", open" : "");
+        }
+        out(req, "</select> <input type=password name=pass placeholder='password' maxlength=63> "
+                 "<button>Save</button></form><p class=muted>Strongest first. Applies after Reboot.</p>");
+    }
+    out(req, "<p><a href=/scan>Scan again</a> &middot; <a href=/>Back</a></p></div></body></html>");
+    return httpd_resp_sendstr_chunk(req, NULL);
+}
+
 static esp_err_t radio_post(httpd_req_t *req)
 {
     char body[BODY_MAX];
@@ -644,7 +690,7 @@ void web_start(void)
 
     httpd_handle_t srv = NULL;
     httpd_config_t hc = HTTPD_DEFAULT_CONFIG();
-    hc.max_uri_handlers = 11;
+    hc.max_uri_handlers = 13;   /* room for /log */
     hc.stack_size = 8192;
     hc.lru_purge_enable = true;
     if (httpd_start(&srv, &hc) != ESP_OK) {
@@ -654,6 +700,7 @@ void web_start(void)
     const httpd_uri_t uris[] = {
         { .uri = "/",         .method = HTTP_GET,  .handler = root_get },
         { .uri = "/pair",     .method = HTTP_GET,  .handler = pair_get },
+        { .uri = "/scan",     .method = HTTP_GET,  .handler = scan_get },
         { .uri = "/remote",   .method = HTTP_POST, .handler = remote_post },
         { .uri = "/rset",     .method = HTTP_POST, .handler = rset_post },
         { .uri = "/gate",     .method = HTTP_POST, .handler = gate_post },
