@@ -181,7 +181,9 @@ A new or re-keyed remote blinks **purple ×2 (long)** on any press and sends not
    (`3-9f1c…`): it is shown only once (press **New key** later for a fresh one).
 2. On the remote, hold **OPEN + CLOSE** until the LED turns cyan (3 s).
 3. On a phone, join Wi-Fi **GateRemote-XXXX** with `REMOTE_SETUP_PASS`.
-4. Open `http://192.168.4.1/`, paste the code, **Save**. The page says
+4. Scan the pairing page's **QR code** with the phone's camera (it opens
+   `http://192.168.4.1/` with the code filled in), or open that page and paste the code.
+   Tap **Save**. The page says
    "Saved as remote N"; the remote sleeps a few seconds later.
 5. Press OPEN: it should work like any remote.
 

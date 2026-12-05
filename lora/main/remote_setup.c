@@ -62,7 +62,7 @@ static void send_page(httpd_req_t *req, const char *msg)
     uint8_t rid, key[16], fw[4] = { 0 };
     bool set = remote_creds_load(&rid, key);
     memset(key, 0, sizeof key);
-    char fwhex[9], buf[1200];
+    char fwhex[9], buf[1500];
     wu_fw_from_version(esp_app_get_description()->version, fw);
     wu_fw_hex(fw, fwhex);
     char state[40];
@@ -77,7 +77,10 @@ static void send_page(httpd_req_t *req, const char *msg)
              "<h1>Gate remote</h1><p>%s &middot; battery %lu.%02lu V &middot; firmware <code>%s</code></p>%s%s%s"
              "<form method=post action=/save><input type=hidden name=t value=%s><label>Pairing code<br>"
              "<input type=text name=code autocomplete=off autocapitalize=off spellcheck=false placeholder='3-9f1c...'></label>"
-             "<button>Save</button></form></body></html>",
+             "<button>Save</button></form>"
+             /* a scanned pairing QR opens http://192.168.4.1/#c=<code>: the fragment never leaves the phone */
+             "<script>var m=location.hash.match(/c=([0-9]+-[0-9a-fA-F]{32})/);"
+             "if(m)document.getElementsByName('code')[0].value=m[1]</script></body></html>",
              state, (unsigned long)(s_batt_mv / 1000), (unsigned long)((s_batt_mv % 1000) / 10), fwhex,
              msg ? "<p class=msg>" : "", msg ? msg : "", msg ? "</p>" : "", s_tok);
     httpd_resp_set_type(req, "text/html");

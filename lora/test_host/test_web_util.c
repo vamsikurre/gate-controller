@@ -158,8 +158,23 @@ static void test_ring(void)
     assert(wu_ring_read(&r, out, sizeof out) == 8 && memcmp(out, "456789AB", 8) == 0);
 }
 
+/* QR row -> SVG path runs: one "M x,y h len v1 h-len z" per run of dark modules. */
+static void test_svg_row(void)
+{
+    char out[128];
+    const bool row[] = { true, true, false, true, false, false, true };
+    assert(wu_svg_row(row, 7, 3, out, sizeof out) == strlen(out));
+    assert(strcmp(out, "M0,3h2v1h-2zM3,3h1v1h-1zM6,3h1v1h-1z") == 0);
+    const bool none[] = { false, false };
+    assert(wu_svg_row(none, 2, 0, out, sizeof out) == 0 && out[0] == '\0');
+    const bool all[] = { true, true, true };
+    wu_svg_row(all, 3, 10, out, sizeof out);
+    assert(strcmp(out, "M0,10h3v1h-3z") == 0);
+}
+
 int main(void)
 {
+    test_svg_row();
     test_ring();
     test_auth_ok();
     test_auth_malformed();

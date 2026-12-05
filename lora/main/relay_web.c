@@ -14,6 +14,7 @@
 #include "esp_app_desc.h"
 #include "esp_http_server.h"
 #include "esp_wifi.h"
+#include "qrcode.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_system.h"
@@ -374,6 +375,24 @@ static esp_err_t show_pairing(httpd_req_t *req, int rid, const char *name, const
     return httpd_resp_sendstr(req, "");
 }
 
+/* QR of the pairing link as an SVG; esp_qrcode's callback has no context, so the request
+ * rides in a static (httpd serves one request at a time). */
+static httpd_req_t *s_qr_req;
+
+static void qr_svg(esp_qrcode_handle_t q)
+{
+    int n = esp_qrcode_get_size(q);
+    out(s_qr_req, "<svg viewBox='-4 -4 %d %d' width=260 height=260 shape-rendering=crispEdges "
+                  "style='background:#fff;display:block'><path d='", n + 8, n + 8);
+    bool row[177];
+    char d[600];
+    for (int y = 0; y < n; y++) {
+        for (int x = 0; x < n; x++) row[x] = esp_qrcode_get_module(q, x, y);
+        if (wu_svg_row(row, n, y, d, sizeof d)) out(s_qr_req, "%s", d);
+    }
+    out(s_qr_req, "'/></svg>");
+}
+
 /* The pairing code page: the only place a key is ever shown, and only once. */
 static esp_err_t pair_get(httpd_req_t *req)
 {
@@ -385,13 +404,25 @@ static esp_err_t pair_get(httpd_req_t *req)
     char en[24 * 6 + 1];   /* every byte may become &quot; */
     page_start(req, "Pairing code");
     out(req, "<h1>Pairing code for %s</h1><div class=card>", esc(s_pair_name, en, sizeof en));
+    /* The remote's page reads the code from the link's #fragment: never sent over the air. */
+    char link[64];
+    snprintf(link, sizeof link, "http://192.168.4.1/#c=%s", s_pair_code);
+    esp_log_level_set("QRCODE", ESP_LOG_WARN);   /* it logs the encoded text at INFO: the key */
+    esp_qrcode_config_t qc = ESP_QRCODE_CONFIG_DEFAULT();
+    qc.display_func = qr_svg;
+    qc.max_qrcode_version = 6;
+    qc.qrcode_ecc_level = ESP_QRCODE_ECC_MED;
+    s_qr_req = req;
+    if (esp_qrcode_generate(&qc, link) != ESP_OK) out(req, "<p class=low>QR code failed: use the code below.</p>");
+    memset(link, 0, sizeof link);
+    out(req, "<p class=muted>Scan with the phone's camera <b>after</b> joining the remote's Wi-Fi.</p>");
     out(req, "<p><input type=text id=pc value='%s' readonly style='width:22em'> "
              "<button onclick=\"var e=document.getElementById('pc');e.select();document.execCommand('copy')\">Copy</button></p>", s_pair_code);
     memset(s_pair_code, 0, sizeof s_pair_code);
     out(req, "<p class=low>Shown only this once.</p>"
              "<ol><li>On the remote, hold OPEN and CLOSE together until the light turns cyan.</li>"
              "<li>On your phone, join Wi-Fi GateRemote-XXXX.</li>"
-             "<li>Open http://192.168.4.1 and paste this code.</li></ol>"
+             "<li>Scan the QR code with the camera, or open http://192.168.4.1 and paste the code. Tap Save.</li></ol>"
              "<p><a href=/>Back to the relay page</a></p></div></body></html>");
     return httpd_resp_sendstr_chunk(req, NULL);
 }

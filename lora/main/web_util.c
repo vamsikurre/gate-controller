@@ -283,3 +283,19 @@ size_t wu_ring_read(const wu_ring_t *r, char *out, size_t cap)
     memcpy(out + first, r->buf, n - first);
     return n;
 }
+
+size_t wu_svg_row(const bool *dark, int n, int y, char *out, size_t cap)
+{
+    size_t len = 0;
+    out[0] = '\0';
+    for (int x = 0; x < n;) {
+        if (!dark[x]) { x++; continue; }
+        int run = 1;
+        while (x + run < n && dark[x + run]) run++;
+        int w = snprintf(out + len, cap - len, "M%d,%dh%dv1h-%dz", x, y, run, run);
+        if (w < 0 || (size_t)w >= cap - len) { out[len] = '\0'; break; }   /* full: keep whole runs only */
+        len += (size_t)w;
+        x += run;
+    }
+    return len;
+}

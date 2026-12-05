@@ -46,3 +46,7 @@ typedef struct { char *buf; size_t cap, head; bool wrapped; } wu_ring_t;
 void wu_ring_write(wu_ring_t *r, const char *s, size_t n);
 /* Copies the contents oldest first (the newest `cap` bytes if out is smaller); returns bytes. */
 size_t wu_ring_read(const wu_ring_t *r, char *out, size_t cap);
+
+/* One QR row as SVG path data: "M x,y h len v1 h-len z" per run of dark modules (n of them).
+ * Returns strlen(out); "" for an all-light row. */
+size_t wu_svg_row(const bool *dark, int n, int y, char *out, size_t cap);
