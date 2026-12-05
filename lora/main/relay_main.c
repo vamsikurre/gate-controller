@@ -7,9 +7,9 @@
  * ACK the remote, then poll /status until the move ends and send FINAL to
  * every remote waiting on that gate.
  *
- * Console (USB serial): `req <front|back> <open|close|partial>` runs a gate
- * job as remote id 0 and logs the replies instead of transmitting — bench
- * testing the gate side against lora/tools/mock_gate.py without a remote.
+ * Local id 0 (LOCAL_RID): the relay's own case buttons (relay_buttons.c) and the
+ * console `req <front|back> <open|close|partial>` run gate jobs as id 0; replies to
+ * id 0 are logged, recorded and shown on the relay's LED instead of transmitted.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,13 +33,14 @@
 #include "proto.h"
 #include "radio.h"
 #include "relay_config.h"
+#include "relay_buttons.h"
 #include "relay_logic.h"
 #include "relay_web.h"
+#include "web_util.h"
 
 static const char *TAG = "relay";
 
-#define NUM_REMOTES 2
-#define CONSOLE_RID 0
+#define NUM_REMOTES RELAY_MAX_REMOTES
 
 typedef struct {               /* radio task -> gate task */
     uint8_t rid, cmd;
@@ -70,7 +71,7 @@ static bool key_for(int rid, uint8_t out[LR_KEY_LEN])
     if (rid < 1 || rid > NUM_REMOTES) return false;
     relay_cfg_t c;
     cfg_get(&c);
-    if (!c.renabled[rid - 1]) return false;
+    if (!c.ruse[rid - 1] || !c.renabled[rid - 1]) return false;
     memcpy(out, c.rkey[rid - 1], LR_KEY_LEN);
     return true;
 }
@@ -197,8 +198,10 @@ static void gate_task(void *arg)
 
 static void send_reply(const reply_t *r)
 {
-    if (r->rid == CONSOLE_RID) {
-        ESP_LOGI(TAG, "[console] reply %s result %d", r->stage == LR_STAGE_ACK ? "ACK" : "FINAL", r->result);
+    if (r->rid == LOCAL_RID) {
+        ESP_LOGI(TAG, "[local] reply %s result %d", r->stage == LR_STAGE_ACK ? "ACK" : "FINAL", r->result);
+        if (r->stage == LR_STAGE_FINAL || r->result != LR_RES_MOVING) rec_result(LOCAL_RID, r->result);
+        relay_buttons_result((lr_stage_t)r->stage, (lr_result_t)r->result);
         return;
     }
     lr_msg_t m = { .type = LR_REPLY, .rid = r->rid, .stage = r->stage, .result = r->result };
@@ -287,6 +290,38 @@ static void radio_task(void *arg)
     }
 }
 
+/* ------------------------------------------------------------------ log page */
+
+/* Every ESP log line is also kept in RAM for the page's /log, as the gate nodes do. */
+static char s_log_mem[RELAY_LOG_SIZE];
+static wu_ring_t s_log = { .buf = s_log_mem, .cap = sizeof s_log_mem };
+static portMUX_TYPE s_log_lock = portMUX_INITIALIZER_UNLOCKED;
+static vprintf_like_t s_prev_vprintf;
+
+static int log_tee(const char *fmt, va_list ap)
+{
+    char line[192];
+    va_list ap2;
+    va_copy(ap2, ap);
+    int n = vsnprintf(line, sizeof line, fmt, ap2);
+    va_end(ap2);
+    if (n > 0) {
+        if (n > (int)sizeof line - 1) n = sizeof line - 1;   /* vsnprintf returns the untruncated length */
+        portENTER_CRITICAL(&s_log_lock);
+        wu_ring_write(&s_log, line, (size_t)n);
+        portEXIT_CRITICAL(&s_log_lock);
+    }
+    return s_prev_vprintf ? s_prev_vprintf(fmt, ap) : n;
+}
+
+size_t relay_log_read(char *out, size_t cap)
+{
+    portENTER_CRITICAL(&s_log_lock);
+    size_t n = wu_ring_read(&s_log, out, cap);
+    portEXIT_CRITICAL(&s_log_lock);
+    return n;
+}
+
 /* ------------------------------------------------------------------ Wi-Fi + console */
 
 /* House Wi-Fi with a fallback hotspot: no IP for 60 s -> also run AP "LoRa-Relay"
@@ -296,13 +331,20 @@ static void radio_task(void *arg)
 #define AP_SSID        "LoRa-Relay"
 #define FALLBACK_US    (60LL * 1000 * 1000)
 #define AP_RETRY_US    (30LL * 1000 * 1000)
+#define AP_MANUAL_US   (10LL * 60 * 1000 * 1000)   /* both buttons held: hotspot for 10 min */
 
 static volatile bool s_connected, s_ap_on;
 static bool s_sntp_started;
-static esp_timer_handle_t s_fallback_timer, s_retry_timer;
+static esp_timer_handle_t s_fallback_timer, s_retry_timer, s_manual_timer;
+static volatile bool s_ap_manual;
+static int64_t s_manual_end_us;
 
 bool relay_wifi_connected(void) { return s_connected; }
 bool relay_ap_active(void) { return s_ap_on; }
+int relay_ap_manual_left_s(void)
+{
+    return s_ap_manual ? (int)((s_manual_end_us - esp_timer_get_time()) / 1000000) + 1 : 0;
+}
 
 static void ap_on(void)
 {
@@ -326,7 +368,8 @@ static void ap_on(void)
     }
     s_ap_on = true;
     esp_timer_start_periodic(s_retry_timer, AP_RETRY_US);
-    ESP_LOGW(TAG, "no Wi-Fi: hotspot %s up, page at http://192.168.4.1/", AP_SSID);
+    relay_buttons_set_ap(true);
+    ESP_LOGW(TAG, "hotspot %s up, page at http://192.168.4.1/", AP_SSID);
 }
 
 static void ap_off(void)
@@ -335,12 +378,43 @@ static void ap_off(void)
     esp_timer_stop(s_retry_timer);
     esp_wifi_set_mode(WIFI_MODE_STA);
     s_ap_on = false;
-    ESP_LOGI(TAG, "Wi-Fi back: hotspot off");
+    relay_buttons_set_ap(false);
+    ESP_LOGI(TAG, "hotspot off");
 }
 
 static void fallback_cb(void *arg)
 {
-    if (!s_connected) ap_on();
+    if (!s_connected) { ESP_LOGW(TAG, "no house Wi-Fi for 60 s"); ap_on(); }
+}
+
+/* Buttons' hotspot ends: drop it unless the house Wi-Fi is down (then it stays as the fallback). */
+static void manual_end(void)
+{
+    esp_timer_stop(s_manual_timer);
+    s_ap_manual = false;
+    if (s_connected) ap_off();
+}
+
+static void manual_cb(void *arg)
+{
+    ESP_LOGI(TAG, "buttons' hotspot: 10 min up");
+    manual_end();
+}
+
+/* Both buttons held: hotspot on for 10 min, or off again early. */
+static void relay_ap_toggle(void)
+{
+    if (s_ap_manual) {
+        ESP_LOGI(TAG, "buttons' hotspot off (buttons)");
+        manual_end();
+        return;
+    }
+    ap_on();
+    if (!s_ap_on) return;
+    s_ap_manual = true;
+    s_manual_end_us = esp_timer_get_time() + AP_MANUAL_US;
+    esp_timer_start_once(s_manual_timer, AP_MANUAL_US);
+    ESP_LOGI(TAG, "buttons' hotspot on for 10 min");
 }
 
 static void retry_cb(void *arg)
@@ -362,7 +436,7 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         ESP_LOGI(TAG, "Wi-Fi up: " IPSTR, IP2STR(&((ip_event_got_ip_t *)data)->ip_info.ip));
         s_connected = true;
         esp_timer_stop(s_fallback_timer);
-        ap_off();
+        if (!s_ap_manual) ap_off();
         if (!s_sntp_started) {
             esp_sntp_config_t sc = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
             esp_netif_sntp_init(&sc);
@@ -385,6 +459,8 @@ static void wifi_start(void)
     const esp_timer_create_args_t ra = { .callback = retry_cb, .name = "wifi_retry" };
     esp_timer_create(&fa, &s_fallback_timer);
     esp_timer_create(&ra, &s_retry_timer);
+    const esp_timer_create_args_t ma = { .callback = manual_cb, .name = "wifi_manual_ap" };
+    esp_timer_create(&ma, &s_manual_timer);
 
     relay_cfg_t c;
     cfg_get(&c);
@@ -401,6 +477,14 @@ static void wifi_start(void)
     tzset();
 }
 
+/* A local command (case buttons or console) as id 0, through the same gate queue as LoRa. */
+static void local_cmd(int gate, lr_cmd_t cmd)
+{
+    rec_cmd(LOCAL_RID, (uint8_t)gate, (uint8_t)cmd);
+    gate_req_t g = { .rid = LOCAL_RID, .cmd = (uint8_t)cmd };
+    xQueueSend(s_gate_q[gate], &g, 0);
+}
+
 static int console_req(int argc, char **argv)
 {
     static const char *const cmds[] = { "open", "close", "partial" };
@@ -408,8 +492,7 @@ static int console_req(int argc, char **argv)
     int gate = strcmp(argv[1], "back") == 0 ? LR_GATE_BACK : LR_GATE_FRONT;
     for (int c = 0; c < 3; c++) {
         if (strcmp(argv[2], cmds[c]) == 0) {
-            gate_req_t g = { .rid = CONSOLE_RID, .cmd = (uint8_t)c };
-            xQueueSend(s_gate_q[gate], &g, 0);
+            local_cmd(gate, (lr_cmd_t)c);
             return 0;
         }
     }
@@ -446,6 +529,7 @@ static void console_start(void)
 
 void relay_main(void)
 {
+    s_prev_vprintf = esp_log_set_vprintf(log_tee);
     esp_err_t e = nvs_flash_init();
     if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         nvs_flash_erase();
@@ -466,8 +550,10 @@ void relay_main(void)
     s_tx_q = xQueueCreate(8, sizeof(reply_t));
     for (int g = 0; g < 2; g++) {
         s_gate_q[g] = xQueueCreate(4, sizeof(gate_req_t));
-        xTaskCreate(gate_task, g ? "gate_back" : "gate_front", 6144, (void *)(intptr_t)g, 5, NULL);
+        /* 8 KB: gate HTTP calls hold two relay_cfg_t copies (~1 KB each) under the http client */
+        xTaskCreate(gate_task, g ? "gate_back" : "gate_front", 8192, (void *)(intptr_t)g, 5, NULL);
     }
-    xTaskCreate(radio_task, "radio", 4096, NULL, 6, NULL);
+    xTaskCreate(radio_task, "radio", 6144, NULL, 6, NULL);   /* holds relay_cfg_t copies (~1.2 KB) */
+    relay_buttons_start(local_cmd, relay_ap_toggle);
     console_start();
 }

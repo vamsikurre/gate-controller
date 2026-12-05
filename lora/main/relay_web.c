@@ -13,11 +13,14 @@
 #include <time.h>
 #include "esp_app_desc.h"
 #include "esp_http_server.h"
+#include "esp_wifi.h"
+#include "qrcode.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "relay_config.h"
+#include "relay_logic.h"
 #include "relay_web.h"
 #include "remote_logic.h"
 #include "web_util.h"
@@ -152,7 +155,10 @@ static void page_start(httpd_req_t *req, const char *title)
              ".msg{padding:8px;border-radius:6px;background:#e8f4e8}.err{background:#fbe3e3}"
              "input[type=text],input[type=password],input[type=number]{width:12em}"
              "form{display:inline-block;margin:4px 6px 4px 0}button{padding:4px 10px}"
-             "code{word-break:break-all}</style></head><body>");
+             "code{word-break:break-all}.tw{overflow-x:auto}"
+             "table{border-collapse:collapse;background:#fff;width:100%}"
+             "th,td{border:1px solid #ddd;padding:5px 7px;text-align:left;vertical-align:top;font-size:.92em}"
+             "th{background:#f0f0f0}</style></head><body>");
 }
 
 static void hidden_token(httpd_req_t *req)
@@ -162,63 +168,101 @@ static void hidden_token(httpd_req_t *req)
 
 /* ------------------------------------------------------------------ GET / */
 
-static void remote_card(httpd_req_t *req, int rid, const relay_cfg_t *c, time_t now, int64_t up)
+/* "05 Dec 17:26<br>2 h ago", "3 min ago (since boot)" or "before last reboot". */
+static void when_text(const remote_rec_t *r, time_t now, int64_t up, char *when, size_t cap)
+{
+    char ago[24];
+    if (r->last_time) {
+        struct tm tm;
+        time_t t = (time_t)r->last_time;
+        localtime_r(&t, &tm);
+        strftime(when, cap, "%d %b %H:%M", &tm);
+        if (now >= SYNCED_EPOCH) {
+            wu_ago(r->last_time, now, ago, sizeof ago);
+            strncat(when, "<br><span class=muted>", cap - strlen(when) - 1);
+            strncat(when, ago, cap - strlen(when) - 1);
+            strncat(when, "</span>", cap - strlen(when) - 1);
+        }
+    } else if (r->last_uptime_s >= 0 && r->last_uptime_s <= up) {
+        wu_ago(r->last_uptime_s, up, ago, sizeof ago);
+        snprintf(when, cap, "%s (since boot)", ago);
+    } else {
+        snprintf(when, cap, "before last reboot");
+    }
+}
+
+/* The relay's own buttons (and console): last local press, shown once used. */
+static void local_row(httpd_req_t *req, time_t now, int64_t up)
+{
+    remote_rec_t r;
+    rec_get(LOCAL_RID, &r);
+    if (!r.seen) return;
+    char when[96];
+    when_text(&r, now, up, when, sizeof when);
+    out(req, "<tr><td><b>Relay buttons</b></td><td><span class=muted>on the relay</span></td><td class=muted>USB</td>"
+             "<td>%s<br>%s %s &rarr; %s</td><td colspan=2></td></tr>", when,
+        GATE_NAME[r.gate & 1], CMD_NAME[r.cmd < 3 ? r.cmd : 0], RES_NAME[r.result < 8 ? r.result : 0]);
+}
+
+/* One row of the remotes table: everything heard from the remote on its last press. */
+static void remote_row(httpd_req_t *req, int rid, const relay_cfg_t *c, time_t now, int64_t up)
 {
     remote_rec_t r;
     rec_get(rid, &r);
-    char when[64] = "never", ago[24];
-    if (r.seen) {
-        if (r.last_time) {
-            struct tm tm;
-            time_t t = (time_t)r.last_time;
-            localtime_r(&t, &tm);
-            strftime(when, sizeof when, "%d %b %H:%M", &tm);
-            if (now >= SYNCED_EPOCH) {
-                wu_ago(r.last_time, now, ago, sizeof ago);
-                strncat(when, " (", sizeof when - strlen(when) - 1);
-                strncat(when, ago, sizeof when - strlen(when) - 1);
-                strncat(when, ")", sizeof when - strlen(when) - 1);
-            }
-        } else if (r.last_uptime_s >= 0 && r.last_uptime_s <= up) {
-            wu_ago(r.last_uptime_s, up, ago, sizeof ago);
-            snprintf(when, sizeof when, "%s (since boot)", ago);
-        } else {
-            snprintf(when, sizeof when, "before last reboot");
-        }
-    }
-    out(req, "<div class=card><b>Remote %d</b> %s<br>", rid,
+    char en[24 * 6 + 1];
+    out(req, "<tr><td><b>%s</b> <span class=muted>#%d</span></td><td>%s</td>", esc(c->rname[rid - 1], en, sizeof en), rid,
         c->renabled[rid - 1] ? "<span class=ok>enabled</span>" : "<span class=low>DISABLED</span>");
-    if (r.seen) {
-        rm_batt_t b = rm_batt_classify(r.batt_mv);
-        const char *bl = r.batt_mv < 1000 ? "<span class=muted>no reading</span>"
-                       : b == RM_BATT_CUTOFF_STATE ? "<span class=low>CUTOFF</span>"
-                       : b == RM_BATT_LOW_STATE ? "<span class=low>LOW</span>" : "";
-        out(req, "Last used: %s &middot; %s %s &rarr; %s<br>", when, GATE_NAME[r.gate & 1],
-            CMD_NAME[r.cmd < 3 ? r.cmd : 0], RES_NAME[r.result < 8 ? r.result : 0]);
-        out(req, "Battery: %u.%02u V %s &middot; Signal: %d dBm / %d dB SNR<br>",
-            r.batt_mv / 1000, (r.batt_mv % 1000) / 10, bl, r.rssi, r.snr);
-        uint8_t mine[4] = { 0 };
-        char fwhex[9];
-        wu_fw_hex(r.fw, fwhex);
-        bool known = wu_fw_from_version(esp_app_get_description()->version, mine) && (r.fw[0] | r.fw[1] | r.fw[2] | r.fw[3]);
-        out(req, "Firmware: <code>%s</code> %s<br>", fwhex,
-            !known ? "" : memcmp(mine, r.fw, 4) == 0 ? "<span class=ok>same as relay</span>"
-                                                     : "<span class=low>differs from relay</span>");
-    } else {
-        out(req, "<span class=muted>Not heard from since this relay was set up.</span><br>");
+    if (!r.seen) {
+        out(req, "<td colspan=4 class=muted>not heard from yet</td></tr>");
+        return;
     }
+    char when[96];
+    when_text(&r, now, up, when, sizeof when);
+    if (r.batt_mv < 1000) {
+        out(req, "<td class=muted>no reading</td>");
+    } else {
+        rm_batt_t b = rm_batt_classify(r.batt_mv);
+        out(req, "<td><b%s>%d%%</b> <span class=muted>%u.%02u V</span>%s</td>",
+            b == RM_BATT_OK ? "" : " class=low", rm_batt_percent(r.batt_mv), r.batt_mv / 1000, (r.batt_mv % 1000) / 10,
+            b == RM_BATT_CUTOFF_STATE ? " <span class=low>CUTOFF</span>" : b == RM_BATT_LOW_STATE ? " <span class=low>LOW</span>" : "");
+    }
+    out(req, "<td>%s<br>%s %s &rarr; %s</td><td>%d dBm<br><span class=muted>%d dB SNR</span></td>", when,
+        GATE_NAME[r.gate & 1], CMD_NAME[r.cmd < 3 ? r.cmd : 0], RES_NAME[r.result < 8 ? r.result : 0], r.rssi, r.snr);
+    uint8_t mine[4] = { 0 };
+    char fwhex[9];
+    wu_fw_hex(r.fw, fwhex);
+    bool known = wu_fw_from_version(esp_app_get_description()->version, mine) && (r.fw[0] | r.fw[1] | r.fw[2] | r.fw[3]);
+    out(req, "<td><code>%s</code>%s</td></tr>", fwhex,
+        !known ? "" : memcmp(mine, r.fw, 4) == 0 ? "<br><span class=ok>same as relay</span>"
+                                                 : "<br><span class=low>differs</span>");
+}
+
+/* A remote's controls: enable, keys, name and radio settings. */
+static void remote_card(httpd_req_t *req, int rid, const relay_cfg_t *c)
+{
+    remote_rec_t r;
+    rec_get(rid, &r);
+    char en[24 * 6 + 1];
+    out(req, "<div class=card><b>%s</b> <span class=muted>#%d</span><br>", esc(c->rname[rid - 1], en, sizeof en), rid);
     out(req, "<form method=post action=/remote>");
     hidden_token(req);
     out(req, "<input type=hidden name=r value=%d><input type=hidden name=a value=%s>"
              "<button>%s</button></form>", rid, c->renabled[rid - 1] ? "disable" : "enable",
         c->renabled[rid - 1] ? "Disable" : "Enable");
-    out(req, "<form method=post action=/remote onsubmit=\"return confirm('Remote %d will stop working until it is reflashed with the new key. Continue?')\">", rid);
+    out(req, "<form method=post action=/remote onsubmit=\"return confirm('This remote stops working until it is paired again with the new code. Continue?')\">");
     hidden_token(req);
     out(req, "<input type=hidden name=r value=%d><input type=hidden name=a value=newkey><button>New key</button></form>", rid);
     out(req, "<form method=post action=/remote>");
     hidden_token(req);
     out(req, "<input type=hidden name=r value=%d><input type=hidden name=a value=setkey>"
-             "<input type=text name=k placeholder='32 hex chars' maxlength=32> <button>Set key</button></form>", rid);
+             "<input type=text name=k placeholder='%d-&lt;32 hex&gt;' maxlength=40> <button>Set key</button></form>", rid, rid);
+    out(req, "<form method=post action=/remote>");
+    hidden_token(req);
+    out(req, "<input type=hidden name=r value=%d><input type=hidden name=a value=rename>"
+             "<input type=text name=n value='%s' maxlength=24> <button>Rename</button></form>", rid, en);
+    out(req, "<form method=post action=/remote onsubmit=\"return confirm('Remove this remote? It stops working and its number is freed.')\">");
+    hidden_token(req);
+    out(req, "<input type=hidden name=r value=%d><input type=hidden name=a value=remove><button>Remove</button></form>", rid);
 
     const rm_settings_t *w = &c->rset[rid - 1];
     const char *state = w->ver == 0 ? (r.sver != 0 ? "<span class=muted>not set here; the remote holds earlier settings</span>"
@@ -248,18 +292,34 @@ static esp_err_t root_get(httpd_req_t *req)
         localtime_r(&now, &tm);
         strftime(clock, sizeof clock, "%d %b %Y %H:%M", &tm);
     }
-    char ver[64];
-    out(req, "<h1>LoRa Relay</h1><p class=muted>firmware <code>%s</code> &middot; %s &middot; %s</p>",
+    char ver[64], hs[64] = "";
+    int left = relay_ap_manual_left_s();
+    if (left > 0) snprintf(hs, sizeof hs, " &middot; hotspot LoRa-Relay on (buttons, %d min left)", (left + 59) / 60);
+    out(req, "<h1>LoRa Relay</h1><p class=muted>firmware <code>%s</code> &middot; %s &middot; %s%s &middot; <a href=/log>Log</a></p>",
         esc(esp_app_get_description()->version, ver, sizeof ver), clock,
         relay_wifi_connected() ? "house Wi-Fi connected"
-        : relay_ap_active() ? "no house Wi-Fi: running hotspot LoRa-Relay" : "connecting to Wi-Fi...");
+        : relay_ap_active() ? "no house Wi-Fi: running hotspot LoRa-Relay" : "connecting to Wi-Fi...", hs);
     if (s_flash[0]) {
         out(req, "<p class='msg%s'>%s</p>", s_flash_err ? " err" : "", s_flash);
         s_flash[0] = '\0';
     }
 
     out(req, "<h2>Remotes</h2>");
-    for (int rid = 1; rid <= 2; rid++) remote_card(req, rid, &c, now, up);
+    int shown = 0;
+    out(req, "<div class=tw><table><tr><th>Remote</th><th>Status</th><th>Battery</th>"
+             "<th>Last used</th><th>Signal</th><th>Firmware</th></tr>");
+    local_row(req, now, up);
+    for (int rid = 1; rid <= RELAY_MAX_REMOTES; rid++) {
+        if (c.ruse[rid - 1]) { remote_row(req, rid, &c, now, up); shown++; }
+    }
+    if (!shown) out(req, "<tr><td colspan=6 class=muted>No remotes yet.</td></tr>");
+    out(req, "</table></div><p class=muted>From each remote's last press: a sleeping remote can't be asked.</p>");
+    for (int rid = 1; rid <= RELAY_MAX_REMOTES; rid++)
+        if (c.ruse[rid - 1]) remote_card(req, rid, &c);
+    out(req, "<div class=card><form method=post action=/remote>");
+    hidden_token(req);
+    out(req, "<input type=hidden name=a value=add>Add remote: <input type=text name=n placeholder='name, e.g. Amma' maxlength=24 required> "
+             "<button>Add</button></form></div>");
 
     out(req, "<h2>Gates</h2>");
     for (int g = 0; g < 2; g++) {
@@ -277,7 +337,7 @@ static esp_err_t root_get(httpd_req_t *req)
     hidden_token(req);
     out(req, "SSID <input type=text name=ssid value='%s' maxlength=32> "
              "password <input type=password name=pass placeholder='(unchanged)' maxlength=63> "
-             "<button>Save</button></form><br><span class=muted>Applies after reboot. If the relay "
+             "<button>Save</button></form> <a href=/scan>Scan for networks</a><br><span class=muted>Applies after reboot. If the relay "
              "cannot join for 60 s it runs hotspot LoRa-Relay (page password) at http://192.168.4.1/</span></div>",
         esc(c.wifi_ssid, e2, sizeof e2));
 
@@ -300,32 +360,153 @@ static esp_err_t root_get(httpd_req_t *req)
 
 /* ------------------------------------------------------------------ POSTs */
 
+/* A new pairing code waits here for one GET /pair, so a reload or Back on that page can
+ * never resubmit the form (adding a second remote, or re-keying the one just paired). */
+static char s_pair_code[WU_PAIRING_LEN], s_pair_name[25];
+
+static esp_err_t show_pairing(httpd_req_t *req, int rid, const char *name, const uint8_t key[16])
+{
+    wu_pairing_code((uint8_t)rid, key, s_pair_code);
+    snprintf(s_pair_name, sizeof s_pair_name, "%s", name);
+    httpd_resp_set_status(req, "303 See Other");
+    httpd_resp_set_hdr(req, "Location", "/pair");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    no_framing(req);
+    return httpd_resp_sendstr(req, "");
+}
+
+/* QR of the pairing link as an SVG; esp_qrcode's callback has no context, so the request
+ * rides in a static (httpd serves one request at a time). */
+static httpd_req_t *s_qr_req;
+
+static void qr_svg(esp_qrcode_handle_t q)
+{
+    int n = esp_qrcode_get_size(q);
+    out(s_qr_req, "<svg viewBox='-4 -4 %d %d' width=260 height=260 shape-rendering=crispEdges "
+                  "style='background:#fff;display:block'><path d='", n + 8, n + 8);
+    bool row[177];
+    char d[600];
+    for (int y = 0; y < n; y++) {
+        for (int x = 0; x < n; x++) row[x] = esp_qrcode_get_module(q, x, y);
+        if (wu_svg_row(row, n, y, d, sizeof d)) out(s_qr_req, "%s", d);
+    }
+    out(s_qr_req, "'/></svg>");
+}
+
+/* The pairing code page: the only place a key is ever shown, and only once. */
+static esp_err_t pair_get(httpd_req_t *req)
+{
+    if (!authed(req)) return ESP_OK;
+    if (!s_pair_code[0]) {
+        flash(true, "That pairing code was already shown. Press New key for a fresh one.");
+        return back_home(req);
+    }
+    char en[24 * 6 + 1];   /* every byte may become &quot; */
+    page_start(req, "Pairing code");
+    out(req, "<h1>Pairing code for %s</h1><div class=card>", esc(s_pair_name, en, sizeof en));
+    /* The remote's page reads the code from the link's #fragment: never sent over the air. */
+    char link[64];
+    snprintf(link, sizeof link, "http://192.168.4.1/#c=%s", s_pair_code);
+    esp_log_level_set("QRCODE", ESP_LOG_WARN);   /* it logs the encoded text at INFO: the key */
+    esp_qrcode_config_t qc = ESP_QRCODE_CONFIG_DEFAULT();
+    qc.display_func = qr_svg;
+    qc.max_qrcode_version = 6;
+    qc.qrcode_ecc_level = ESP_QRCODE_ECC_MED;
+    s_qr_req = req;
+    if (esp_qrcode_generate(&qc, link) != ESP_OK) out(req, "<p class=low>QR code failed: use the code below.</p>");
+    memset(link, 0, sizeof link);
+    out(req, "<p class=muted>Scan with the phone's camera <b>after</b> joining the remote's Wi-Fi.</p>");
+    out(req, "<p><input type=text id=pc value='%s' readonly style='width:22em'> "
+             "<button onclick=\"var e=document.getElementById('pc');e.select();document.execCommand('copy')\">Copy</button></p>", s_pair_code);
+    memset(s_pair_code, 0, sizeof s_pair_code);
+    out(req, "<p class=low>Shown only this once.</p>"
+             "<ol><li>On the remote, hold OPEN and CLOSE together until the light turns cyan.</li>"
+             "<li>On your phone, join Wi-Fi GateRemote-XXXX.</li>"
+             "<li>Scan the QR code with the camera, or open http://192.168.4.1 and paste the code. Tap Save.</li></ol>"
+             "<p><a href=/>Back to the relay page</a></p></div></body></html>");
+    return httpd_resp_sendstr_chunk(req, NULL);
+}
+
 static esp_err_t remote_post(httpd_req_t *req)
 {
-    char body[BODY_MAX], a[12], k[40];
+    char body[BODY_MAX], a[12], k[48], n[64];
     if (!post_ok(req, body, sizeof body)) return ESP_OK;
-    int rid = form_int(body, "r", 1, 2, 0);
-    if (!rid || !wu_form_get(body, "a", a, sizeof a)) {
+    if (!wu_form_get(body, "a", a, sizeof a)) {
         flash(true, "Bad request.");
         return back_home(req);
     }
     relay_cfg_t c;
     cfg_get(&c);
+    if (!strcmp(a, "add")) {
+        if (!wu_form_get(body, "n", n, sizeof n) || !wu_valid_name(n)) {
+            flash(true, "Name must be 1-24 characters.");
+            return back_home(req);
+        }
+        int i = rl_slot_lowest_free(c.ruse, RELAY_MAX_REMOTES);
+        if (i < 0) {
+            flash(true, "All %d remote slots are in use.", RELAY_MAX_REMOTES);
+            return back_home(req);
+        }
+        rm_settings_t def = RM_SETTINGS_DEFAULT;
+        uint8_t key[16];
+        esp_fill_random(key, sizeof key);
+        memcpy(c.rkey[i], key, 16);
+        c.ruse[i] = c.renabled[i] = true;
+        strcpy(c.rname[i], n);
+        c.rset[i] = def;
+        if (!cfg_set(&c)) {
+            flash(true, "Could not save.");
+            return back_home(req);
+        }
+        rec_clear(i + 1);
+        ESP_LOGW(TAG, "remote %d added", i + 1);
+        return show_pairing(req, i + 1, n, key);
+    }
+    int rid = form_int(body, "r", 1, RELAY_MAX_REMOTES, 0);
+    if (!rid || !c.ruse[rid - 1]) {
+        flash(true, "Bad request.");
+        return back_home(req);
+    }
+    const char *nm = c.rname[rid - 1];
     if (!strcmp(a, "enable") || !strcmp(a, "disable")) {
         c.renabled[rid - 1] = !strcmp(a, "enable");
         bool ok = cfg_set(&c);
-        flash(!ok, ok ? "Remote %d %sd." : "Could not save.", rid, a);
+        flash(!ok, ok ? "%s %sd." : "Could not save.", nm, a);
+        return back_home(req);
+    }
+    if (!strcmp(a, "rename")) {
+        if (!wu_form_get(body, "n", n, sizeof n) || !wu_valid_name(n)) {
+            flash(true, "Name must be 1-24 characters.");
+            return back_home(req);
+        }
+        strcpy(c.rname[rid - 1], n);
+        bool ok = cfg_set(&c);
+        flash(!ok, ok ? "Renamed to %s." : "Could not save.", n);
+        return back_home(req);
+    }
+    if (!strcmp(a, "remove")) {
+        char was[25];
+        strcpy(was, nm);
+        rm_settings_t def = RM_SETTINGS_DEFAULT;
+        memset(c.rkey[rid - 1], 0, 16);
+        c.ruse[rid - 1] = false;
+        c.renabled[rid - 1] = true;
+        c.rname[rid - 1][0] = 0;
+        c.rset[rid - 1] = def;
+        bool ok = cfg_set(&c);
+        if (ok) rec_clear(rid);
+        flash(!ok, ok ? "%s removed." : "Could not save.", was);
         return back_home(req);
     }
     if (!strcmp(a, "setkey")) {
-        uint8_t key[16];
-        if (!wu_form_get(body, "k", k, sizeof k) || !wu_parse_key(k, key)) {
-            flash(true, "Key must be exactly 32 hex characters (no spaces, no 0x).");
+        uint8_t key[16], got;
+        if (!wu_form_get(body, "k", k, sizeof k) || !wu_parse_pairing(k, &got, key) || got != rid) {
+            flash(true, "Enter this remote's pairing code: %d- followed by 32 hex characters.", rid);
             return back_home(req);
         }
         memcpy(c.rkey[rid - 1], key, 16);
         bool ok = cfg_set(&c);
-        flash(!ok, ok ? "Remote %d key set." : "Could not save.", rid);
+        flash(!ok, ok ? "%s key set." : "Could not save.", nm);
         return back_home(req);
     }
     if (!strcmp(a, "newkey")) {
@@ -336,18 +517,8 @@ static esp_err_t remote_post(httpd_req_t *req)
             flash(true, "Could not save.");
             return back_home(req);
         }
-        char arr[120], hex[33];
-        wu_key_c_array(key, arr, sizeof arr);
-        wu_key_hex(key, hex);
-        page_start(req, "New key");
-        out(req, "<h1>New key for remote %d</h1><div class=card><p class=low>This is the only time it is shown.</p>"
-                 "<p>Remote %d no longer works until it is reflashed with this key. In <code>lora/main/secrets.h</code> "
-                 "replace slot %d of <code>REMOTE_KEYS</code> with:</p>", rid, rid, rid - 1);
-        out(req, "<p><code>%s</code></p>", arr);
-        out(req, "<p class=muted>Same key as hex (for Set key): <code>%s</code></p>"
-                 "<p><a href=/>Back to the relay page</a></p></div></body></html>", hex);
         ESP_LOGW(TAG, "remote %d: new key issued", rid);
-        return httpd_resp_sendstr_chunk(req, NULL);
+        return show_pairing(req, rid, c.rname[rid - 1], key);
     }
     flash(true, "Unknown action.");
     return back_home(req);
@@ -357,7 +528,7 @@ static esp_err_t rset_post(httpd_req_t *req)
 {
     char body[BODY_MAX];
     if (!post_ok(req, body, sizeof body)) return ESP_OK;
-    int rid = form_int(body, "r", 1, 2, 0);
+    int rid = form_int(body, "r", 1, RELAY_MAX_REMOTES, 0);
     int dbm = form_int(body, "dbm", 2, 22, 0);
     int dc = form_int(body, "dc", 200, 1000, 0);
     if (!rid || !dbm || !dc) {
@@ -366,6 +537,10 @@ static esp_err_t rset_post(httpd_req_t *req)
     }
     relay_cfg_t c;
     cfg_get(&c);
+    if (!c.ruse[rid - 1]) {
+        flash(true, "Bad request.");
+        return back_home(req);
+    }
     rm_settings_t *w = &c.rset[rid - 1];
     /* new version, picked up on the remote's next press. The first one is random so a remote
      * still holding settings from before a relay wipe is unlikely to match it by chance. */
@@ -442,6 +617,77 @@ static esp_err_t wifi_post(httpd_req_t *req)
     return back_home(req);
 }
 
+static int by_rssi_desc(const void *a, const void *b)
+{
+    return ((const wifi_ap_record_t *)b)->rssi - ((const wifi_ap_record_t *)a)->rssi;
+}
+
+/* Networks the relay can see: pick one, type its password, Save (same POST as the Wi-Fi card). */
+static esp_err_t scan_get(httpd_req_t *req)
+{
+    if (!authed(req)) return ESP_OK;
+    static wifi_ap_record_t recs[20];   /* httpd runs one request at a time */
+    uint16_t n = 0;
+    esp_err_t e = esp_wifi_scan_start(NULL, true);   /* blocking, ~2 s; briefly pauses the house link */
+    if (e == ESP_OK) {
+        n = sizeof recs / sizeof recs[0];
+        if (esp_wifi_scan_get_ap_records(&n, recs) != ESP_OK) n = 0;
+        qsort(recs, n, sizeof recs[0], by_rssi_desc);
+    }
+    page_start(req, "Wi-Fi networks");
+    out(req, "<h1>Wi-Fi networks</h1><div class=card>");
+    if (e != ESP_OK) {
+        out(req, "<p class=low>Scan failed (Wi-Fi busy connecting). Try again in a few seconds.</p>");
+    } else if (n == 0) {
+        out(req, "<p>No networks found.</p>");
+    } else {
+        out(req, "<form method=post action=/wifi>");
+        hidden_token(req);
+        out(req, "<select name=ssid>");
+        char e1[33 * 6];
+        for (uint16_t i = 0; i < n; i++) {
+            const char *ssid = (const char *)recs[i].ssid;
+            if (!ssid[0]) continue;                                   /* hidden */
+            bool dup = false;
+            for (uint16_t j = 0; j < i && !dup; j++) dup = strcmp(ssid, (const char *)recs[j].ssid) == 0;
+            if (dup) continue;                                        /* weaker copy of a mesh/extender */
+            esc(ssid, e1, sizeof e1);
+            out(req, "<option value='%s'>%s (%d dBm%s)</option>", e1, e1, recs[i].rssi,
+                recs[i].authmode == WIFI_AUTH_OPEN ? ", open" : "");
+        }
+        out(req, "</select> <input type=password name=pass placeholder='password' maxlength=63> "
+                 "<button>Save</button></form><p class=muted>Strongest first. Applies after Reboot.</p>");
+    }
+    out(req, "<p><a href=/scan>Scan again</a> &middot; <a href=/>Back</a></p></div></body></html>");
+    return httpd_resp_sendstr_chunk(req, NULL);
+}
+
+/* The relay's recent log, oldest first; ?auto=1 refreshes every 3 s. */
+static esp_err_t log_get(httpd_req_t *req)
+{
+    if (!authed(req)) return ESP_OK;
+    static char snap[RELAY_LOG_SIZE];   /* httpd runs one request at a time */
+    size_t total = relay_log_read(snap, sizeof snap);
+    char q[16];
+    bool live = httpd_req_get_url_query_str(req, q, sizeof q) == ESP_OK && strstr(q, "auto=1");
+    page_start(req, "Relay log");
+    if (live) httpd_resp_sendstr_chunk(req, "<meta http-equiv=refresh content=3>");
+    out(req, "<h1>Relay log</h1><p><a href=/>Back</a> &middot; <a href=/log>Refresh</a> &middot; <a href='%s'>%s</a></p>"
+             "<p class=muted>Oldest first, newest at the bottom: the last %d bytes since boot.</p>"
+             "<pre style='white-space:pre-wrap;font-size:.8em'>",
+        live ? "/log" : "/log?auto=1", live ? "Stop live view" : "Live view (3 s)", RELAY_LOG_SIZE);
+    /* log lines quote SSIDs and names: escape in slices (bytes >= 0x80 pass through whole) */
+    char slice[96], e[96 * 6 + 1];
+    for (size_t off = 0; off < total; off += sizeof slice - 1) {
+        size_t n = total - off < sizeof slice - 1 ? total - off : sizeof slice - 1;
+        memcpy(slice, snap + off, n);
+        slice[n] = '\0';
+        httpd_resp_sendstr_chunk(req, esc(slice, e, sizeof e));
+    }
+    httpd_resp_sendstr_chunk(req, "</pre><script>window.scrollTo(0,document.body.scrollHeight)</script></body></html>");
+    return httpd_resp_sendstr_chunk(req, NULL);
+}
+
 static esp_err_t radio_post(httpd_req_t *req)
 {
     char body[BODY_MAX];
@@ -501,7 +747,7 @@ void web_start(void)
 
     httpd_handle_t srv = NULL;
     httpd_config_t hc = HTTPD_DEFAULT_CONFIG();
-    hc.max_uri_handlers = 10;
+    hc.max_uri_handlers = 13;
     hc.stack_size = 8192;
     hc.lru_purge_enable = true;
     if (httpd_start(&srv, &hc) != ESP_OK) {
@@ -510,6 +756,9 @@ void web_start(void)
     }
     const httpd_uri_t uris[] = {
         { .uri = "/",         .method = HTTP_GET,  .handler = root_get },
+        { .uri = "/pair",     .method = HTTP_GET,  .handler = pair_get },
+        { .uri = "/scan",     .method = HTTP_GET,  .handler = scan_get },
+        { .uri = "/log",      .method = HTTP_GET,  .handler = log_get },
         { .uri = "/remote",   .method = HTTP_POST, .handler = remote_post },
         { .uri = "/rset",     .method = HTTP_POST, .handler = rset_post },
         { .uri = "/gate",     .method = HTTP_POST, .handler = gate_post },

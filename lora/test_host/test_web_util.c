@@ -117,8 +117,65 @@ static void test_fw_hash_from_version(void)
     assert(strcmp(hex, "unknown") == 0);
 }
 
+static void test_pairing_code(void)
+{
+    uint8_t rid, k[16];
+    assert(wu_parse_pairing("3-000102030405060708090a0b0c0d0e0f", &rid, k) && rid == 3 && k[15] == 0x0f);
+    assert(wu_parse_pairing("  16-000102030405060708090A0B0C0D0E0F\r\n", &rid, k) && rid == 16);
+    assert(!wu_parse_pairing("0-000102030405060708090a0b0c0d0e0f", &rid, k));
+    assert(!wu_parse_pairing("17-000102030405060708090a0b0c0d0e0f", &rid, k));
+    assert(!wu_parse_pairing("03-000102030405060708090a0b0c0d0e0f", &rid, k));
+    assert(!wu_parse_pairing("3-000102030405060708090a0b0c0d0e0", &rid, k));
+    assert(!wu_parse_pairing("3-000102030405060708090a0b0c0d0e0f0", &rid, k));
+    assert(!wu_parse_pairing("3-00010203040506070809xa0b0c0d0e0f", &rid, k));
+    assert(!wu_parse_pairing("3 000102030405060708090a0b0c0d0e0f", &rid, k));
+    assert(!wu_parse_pairing("", &rid, k));
+    char code[WU_PAIRING_LEN];
+    wu_pairing_code(12, k, code);
+    uint8_t r2, k2[16];
+    assert(wu_parse_pairing(code, &r2, k2) && r2 == 12 && memcmp(k, k2, 16) == 0);
+}
+
+static void test_valid_name(void)
+{
+    assert(wu_valid_name("Amma") && wu_valid_name("Ravi's car <2> & \"x\"") && wu_valid_name("\xe0\xb0\x85\xe0\xb0\xae\xe0\xb1\x8d\xe0\xb0\xae"));
+    assert(wu_valid_name("123456789012345678901234"));
+    assert(!wu_valid_name("") && !wu_valid_name("1234567890123456789012345") && !wu_valid_name("a\tb"));
+}
+
+/* Log ring: keeps the newest bytes, reads oldest first. */
+static void test_ring(void)
+{
+    char mem[8], out[16];
+    wu_ring_t r = { .buf = mem, .cap = sizeof mem };
+    assert(wu_ring_read(&r, out, sizeof out) == 0);
+    wu_ring_write(&r, "abc", 3);
+    assert(wu_ring_read(&r, out, sizeof out) == 3 && memcmp(out, "abc", 3) == 0);
+    wu_ring_write(&r, "defghij", 7);                     /* 10 bytes into 8: wraps */
+    assert(wu_ring_read(&r, out, sizeof out) == 8 && memcmp(out, "cdefghij", 8) == 0);
+    assert(wu_ring_read(&r, out, 4) == 4 && memcmp(out, "ghij", 4) == 0);   /* newest that fit */
+    wu_ring_write(&r, "0123456789AB", 12);               /* longer than the ring */
+    assert(wu_ring_read(&r, out, sizeof out) == 8 && memcmp(out, "456789AB", 8) == 0);
+}
+
+/* QR row -> SVG path runs: one "M x,y h len v1 h-len z" per run of dark modules. */
+static void test_svg_row(void)
+{
+    char out[128];
+    const bool row[] = { true, true, false, true, false, false, true };
+    assert(wu_svg_row(row, 7, 3, out, sizeof out) == strlen(out));
+    assert(strcmp(out, "M0,3h2v1h-2zM3,3h1v1h-1zM6,3h1v1h-1z") == 0);
+    const bool none[] = { false, false };
+    assert(wu_svg_row(none, 2, 0, out, sizeof out) == 0 && out[0] == '\0');
+    const bool all[] = { true, true, true };
+    wu_svg_row(all, 3, 10, out, sizeof out);
+    assert(strcmp(out, "M0,10h3v1h-3z") == 0);
+}
+
 int main(void)
 {
+    test_svg_row();
+    test_ring();
     test_auth_ok();
     test_auth_malformed();
     test_url_decode_and_overflow();
@@ -128,6 +185,8 @@ int main(void)
     test_html_escape();
     test_ago_edges();
     test_fw_hash_from_version();
+    test_pairing_code();
+    test_valid_name();
     puts("test_web_util OK");
     return 0;
 }

@@ -9,12 +9,6 @@ config LORA_ROLE_RELAY
     bool "Relay near the gates"
 endchoice
 
-config LORA_REMOTE_ID
-    int "Remote id (1 or 2): picks this remote's key in secrets.h"
-    range 1 2
-    default 1
-    depends on LORA_ROLE_REMOTE
-
 config LORA_BENCH
     bool "Bench link test instead of the real firmware"
     default n

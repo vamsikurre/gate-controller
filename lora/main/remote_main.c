@@ -25,7 +25,7 @@
 #include "proto.h"
 #include "radio.h"
 #include "remote_logic.h"
-#include "secrets.h"
+#include "remote_setup.h"
 #include "nvs.h"
 #include "esp_app_desc.h"
 #include "web_util.h"
@@ -33,8 +33,11 @@
 
 static const char *TAG = "remote";
 
-#define RID CONFIG_LORA_REMOTE_ID
-#define KEY (REMOTE_KEYS[RID - 1])
+/* This remote's id and key, from the setup page (remote_setup.c); not set up = never transmit. */
+static uint8_t s_rid;
+static uint8_t s_key[LR_KEY_LEN];
+#define RID s_rid
+#define KEY s_key
 #define SAMPLE_MS 5
 #define STUCK_WAKE_S 60
 
@@ -249,24 +252,34 @@ void remote_main(void)
     radio_pins_release();
     buttons_init();
     uint64_t woke = esp_sleep_get_ext1_wakeup_status();
-    bool by_button = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT1;
+    uint32_t causes = esp_sleep_get_wakeup_causes();   /* BIT(esp_sleep_wakeup_cause_t) */
+    bool by_button = (causes & BIT(ESP_SLEEP_WAKEUP_EXT1)) != 0;
     bool open_btn = (woke & (1ULL << PIN_BTN_OPEN)) != 0;
 
-    /* count OPEN presses first thing after wake: the double-click is happening now */
+    /* Sample first thing after wake: OPEN presses for the double-click (happening now), and
+     * the other button, so a both-buttons press never sends a command. */
     int presses = 1;
-    if (by_button && open_btn) {
-        bool s[1000 / SAMPLE_MS];                       /* longest allowed window */
-        size_t n = s_set.dclick_ms / SAMPLE_MS;
+    bool both = false;
+    if (by_button) {
+        bool s[1000 / SAMPLE_MS], o[1000 / SAMPLE_MS];  /* longest allowed window */
+        size_t n = rm_both_window_ms(open_btn, s_set.dclick_ms) / SAMPLE_MS;
+        size_t nd = s_set.dclick_ms / SAMPLE_MS;          /* presses count only inside the double-click window */
+        int other = open_btn ? PIN_BTN_CLOSE : PIN_BTN_OPEN;
         for (size_t i = 0; i < n; i++) {
             s[i] = pressed(PIN_BTN_OPEN);
+            o[i] = pressed(other);
             vTaskDelay(pdMS_TO_TICKS(SAMPLE_MS));
         }
-        presses = rm_count_presses(s, n, 3);
+        if (open_btn) presses = rm_count_presses(s, nd < n ? nd : n, 3);
+        both = rm_both_pressed(o, n, 3);
     }
+    bool set_up = remote_creds_load(&s_rid, s_key);
 
     if (!by_button) {                                   /* power-on, reset, flash, stuck-button timer */
-        ESP_LOGI(TAG, "remote %d ready", RID);
-        if (esp_sleep_get_wakeup_cause() != ESP_SLEEP_WAKEUP_TIMER) led_play(rm_led_for(LR_RES_MOVING));
+        if (set_up) ESP_LOGI(TAG, "remote %d ready", RID);
+        else ESP_LOGW(TAG, "not set up: hold both buttons and pair from the relay page");
+        if (!(causes & BIT(ESP_SLEEP_WAKEUP_TIMER)))
+            led_play(rm_led_for(set_up ? LR_RES_MOVING : RM_NOT_SET_UP));
         go_to_sleep();
     }
 
@@ -277,20 +290,25 @@ void remote_main(void)
         go_to_sleep();
     }
 
-    if (pressed(PIN_BTN_OPEN) && pressed(PIN_BTN_CLOSE)) {
+    if (both) {                                         /* setup / flash attempt: never a gate command */
         uint32_t t0 = now_ms();
         while (pressed(PIN_BTN_OPEN) && pressed(PIN_BTN_CLOSE) && now_ms() - t0 < FLASH_HOLD_MS) {
             vTaskDelay(pdMS_TO_TICKS(20));
         }
         if (now_ms() - t0 >= FLASH_HOLD_MS) {
-            ESP_LOGI(TAG, "flash mode: awake for %d s", FLASH_AWAKE_MS / 1000);
+            ESP_LOGI(TAG, "setup + flash mode: awake for %d s", FLASH_AWAKE_MS / 1000);
             led_set(LED_CYAN);
-            vTaskDelay(pdMS_TO_TICKS(FLASH_AWAKE_MS));
-            go_to_sleep();
+            remote_setup_run(FLASH_AWAKE_MS, mv);
         }
+        go_to_sleep();
     }
 
-    lr_cmd_t cmd = !open_btn ? LR_CMD_CLOSE : presses >= 2 ? LR_CMD_PARTIAL : LR_CMD_OPEN;
+    if (!set_up) {
+        led_play(rm_led_for(RM_NOT_SET_UP));
+        go_to_sleep();
+    }
+
+    lr_cmd_t cmd = rm_cmd_for(open_btn, presses);
     lr_gate_t gate = read_gate();
     ESP_LOGI(TAG, "gate %s cmd %d", gate == LR_GATE_FRONT ? "front" : "back", cmd);
 

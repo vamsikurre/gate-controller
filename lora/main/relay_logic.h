@@ -62,7 +62,7 @@ rl_action_t rl_decide(lr_cmd_t cmd, const gate_status_t *st, lr_result_t *immedi
 bool rl_final(const gate_status_t *st, lr_result_t *out);
 
 /* ---- who to tell when a gate's move ends (one job per gate) ---- */
-#define RL_MAX_REQ 2
+#define RL_MAX_REQ 8
 
 typedef struct {
     uint8_t rid;
@@ -83,3 +83,12 @@ void rl_job_add(rl_job_t *j, uint8_t rid, const uint8_t nonce[LR_NONCE_LEN], uin
 /* A running job for the same command: a second remote just joins it (no new /go,
  * which the gate would refuse as busy mid-pulse). */
 bool rl_job_joins(const rl_job_t *j, lr_cmd_t cmd);
+
+/* Remote slots: lowest index not in use, or -1 when all are. */
+int rl_slot_lowest_free(const bool in_use[], int n);
+/* Upgrade from the 2-slot relay: a slot with a non-zero key was in use. */
+bool rl_slot_migrate(const uint8_t key[16]);
+
+/* Record slot for an id: remotes 1..16 -> 0..15, local id 0 (relay buttons/console) -> 16;
+ * anything else -> -1. */
+int rl_rec_index(int rid);

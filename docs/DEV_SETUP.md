@@ -28,34 +28,43 @@ on the new one, so it remembers the project:
 %USERPROFILE%\.claude\projects\C--orbit-git-repos-gate-controller\
 ```
 
-## 3. ESP-IDF v5.4.5 (both firmwares)
+## 3. ESP-IDF: v5.4.5 for `firmware/`, v6.1.1 for `lora/`
 
-Install with Espressif's **ESP-IDF Windows Installer** (dl.espressif.com/dl/esp-idf/).
-Pick v5.4.5 and install to `C:\esp\v5.4.5\esp-idf`. It brings its own Python, CMake,
-Ninja and the toolchains. Targets: `esp32` (gate controller, `firmware/`) and `esp32s3`
-(LoRa remote/relay, `lora/`). RadioLib 7.4.0 is fetched by the component manager on the
-first build.
+Install both with Espressif's **ESP-IDF Windows Installer** (dl.espressif.com/dl/esp-idf/),
+to `C:\esp\v5.4.5\esp-idf` and `C:\esp\v6.1.1\esp-idf`. Each brings its own Python
+venv, CMake, Ninja and toolchains, side by side.
 
-`export.ps1` uses whatever `python` is first on PATH and looks for the ESP-IDF venv
-made for that version (`%USERPROFILE%\.espressif\python_env\idf5.4_py3.XX_env`). If
-a newer Python was installed after ESP-IDF, it fails with *ESP-IDF Python virtual
-environment ... not found*. Put the venv the installer made first on PATH, in each new
-shell (check the folder name under `python_env`):
+- `firmware/` (gate controller, `esp32`, RainMaker): **v5.4.5**. The live gates run it;
+  move it only with an OTA test plan.
+- `lora/` (remote and relay, `esp32s3`): **v6.1.1**. RadioLib 7.4.0 and espressif/qrcode
+  are fetched by the component manager on the first build.
+
+Use one ESP-IDF per shell. `export.ps1` uses whatever `python` is first on PATH and looks
+for that version's venv (`%USERPROFILE%\.espressif\python_env\idfX.Y_py3.XX_env`). If a
+newer Python was installed later, it fails with *ESP-IDF Python virtual environment ...
+not found*: point it at the venv the installer made (check the folder names):
 
 ```powershell
+# gate controller
 $env:IDF_PYTHON_ENV_PATH = "$env:USERPROFILE\.espressif\python_env\idf5.4_py3.13_env"
 $env:PATH = "$env:IDF_PYTHON_ENV_PATH\Scripts;$env:PATH"
 C:\esp\v5.4.5\esp-idf\export.ps1
-```
-
-Then build:
-
-```powershell
 cd firmware
 idf.py build
-cd ..\lora
-idf.py -B build_relay -D SDKCONFIG=build_relay/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.relay" build
 ```
+
+```powershell
+# LoRa remote / relay (new shell)
+$env:IDF_PYTHON_ENV_PATH = "$env:USERPROFILE\.espressif\python_env\idf6.1_py3.14_env"
+$env:PATH = "$env:IDF_PYTHON_ENV_PATH\Scripts;$env:PATH"
+C:\esp\v6.1.1\esp-idf\export.ps1
+cd lora
+idf.py -B build_relay  -D SDKCONFIG=build_relay/sdkconfig  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.relay"  build
+idf.py -B build_remote -D SDKCONFIG=build_remote/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.remote" build
+```
+
+A build folder belongs to one ESP-IDF version: after switching, delete `build_*` (and
+`managed_components/` if a component complains) and build again.
 
 The gate controller's IRAM is about 99.6% full (`idf.py size`). If a build fails
 with *region `iram0_0_seg' overflowed*, the next thing to give up is

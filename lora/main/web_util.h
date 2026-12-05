@@ -19,6 +19,11 @@ bool wu_valid_ip(const char *s);         /* a.b.c.d (each 0-255), optional :port
 bool wu_valid_link_key(const char *s);   /* exactly 32 hex chars */
 bool wu_parse_key(const char *s, uint8_t out[16]);   /* exactly 32 hex chars, either case */
 void wu_key_hex(const uint8_t key[16], char out[33]);
+#define WU_PAIRING_LEN 37   /* up to 3 rid digits (uint8_t) + "-" + 32 hex + NUL */
+/* Pairing code "<rid>-<32 hex>", rid 1..16 without leading zeros; surrounding whitespace ignored. */
+bool wu_parse_pairing(const char *s, uint8_t *rid, uint8_t key[16]);
+void wu_pairing_code(uint8_t rid, const uint8_t key[16], char out[WU_PAIRING_LEN]);
+bool wu_valid_name(const char *s);       /* remote name: 1..24 bytes, no control chars */
 void wu_key_c_array(const uint8_t key[16], char *out, size_t cap);   /* "{ 0x1a, 0x2b, ... }" */
 bool wu_valid_ssid(const char *s);       /* 1..32 bytes */
 bool wu_valid_wifi_pass(const char *s);  /* "" or 8..63 bytes */
@@ -35,3 +40,13 @@ void wu_fw_hex(const uint8_t fw[4], char out[9]);   /* "64da11a0", or "unknown" 
 
 /* "just now" (< 60 s, or then in the future), "N min ago", "N h ago", "N day(s) ago". */
 void wu_ago(int64_t then_s, int64_t now_s, char *out, size_t cap);
+
+/* Byte ring for the log page: keeps the newest cap bytes. Caller locks. */
+typedef struct { char *buf; size_t cap, head; bool wrapped; } wu_ring_t;
+void wu_ring_write(wu_ring_t *r, const char *s, size_t n);
+/* Copies the contents oldest first (the newest `cap` bytes if out is smaller); returns bytes. */
+size_t wu_ring_read(const wu_ring_t *r, char *out, size_t cap);
+
+/* One QR row as SVG path data: "M x,y h len v1 h-len z" per run of dark modules (n of them).
+ * Returns strlen(out); "" for an all-light row. */
+size_t wu_svg_row(const bool *dark, int n, int y, char *out, size_t cap);

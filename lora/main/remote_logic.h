@@ -25,6 +25,7 @@ typedef struct {
 #define RM_NO_REPLY    100   /* relay never answered                     */
 #define RM_BATT_LOW    101   /* appended after any other pattern         */
 #define RM_BATT_CUTOFF 102   /* battery too low to transmit              */
+#define RM_NOT_SET_UP  103   /* no id/key stored: pair it from the relay */
 
 /* Blink pattern for an lr_result_t or RM_* outcome (spec LED table). */
 led_blink_t rm_led_for(int outcome);
@@ -34,6 +35,10 @@ typedef enum { RM_BATT_OK, RM_BATT_LOW_STATE, RM_BATT_CUTOFF_STATE } rm_batt_t;
 /* < 1000 mV: no divider fitted / unreadable -> OK (never lock the remote out).
  * < 3300 mV: CUTOFF. < 3500 mV: LOW. Else OK. */
 rm_batt_t rm_batt_classify(uint32_t mv);
+
+/* Rough LiPo charge 0..100 % from a press-time reading: 0 at the 3.3 V cutoff, 100 at 4.2 V,
+ * along a typical LiPo discharge curve (flat around 3.7-3.9 V, so the middle is coarse). */
+int rm_batt_percent(uint32_t mv);
 
 /* Presses in a sampled button trace (true = pressed). The trace starts with the
  * wake press already held, which counts as press 1. A level change counts only
@@ -50,3 +55,15 @@ typedef struct {
 #define RM_SETTINGS_DEFAULT { 0, 20, 400 }    /* LORA_POWER_DBM, DOUBLE_CLICK_MS */
 
 bool rm_settings_valid(const rm_settings_t *s);   /* ver 1..255, tx 2..22, dclick 200..1000 */
+
+/* Both-buttons press: true once `other` (the button that did not wake us) is held
+ * for >= debounce consecutive samples anywhere in the window. */
+bool rm_both_pressed(const bool *other, size_t n, size_t debounce);
+
+#define RM_BOTH_WAIT_MS 300   /* how long after a wake to watch for the second button, at least */
+/* How long to sample after a button wake: the double-click window after OPEN, never shorter
+ * than RM_BOTH_WAIT_MS, so a both-buttons press is caught even with a short window. */
+uint32_t rm_both_window_ms(bool open_btn, uint32_t dclick_ms);
+
+/* The gate command for a press: CLOSE button = CLOSE, OPEN twice or more = PARTIAL, else OPEN. */
+lr_cmd_t rm_cmd_for(bool open_btn, int presses);

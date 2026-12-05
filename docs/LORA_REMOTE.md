@@ -1,11 +1,12 @@
 # LoRa Gate Remote
 
-Two handheld remotes talk LoRa (866 MHz) to one relay near the gates. The relay
+Handheld remotes (up to 16, one per family member) talk LoRa (866 MHz) to one relay near the gates. The relay
 drives the gates over the house Wi-Fi through each gate's `/go` and `/status`
 (see `DIAGNOSTIC_AP.md`). Design: `docs/superpowers/specs/2026-11-19-lora-remote-design.md`.
 
-All three boards are **XIAO ESP32S3 + Wio-SX1262 kits**. Same firmware
-(`lora/`), built in three roles: `relay`, `remote1`, `remote2`.
+All boards are **XIAO ESP32S3 + Wio-SX1262 kits**. Same firmware
+(`lora/`), built in two roles: `relay` and `remote`. Every remote runs the same image;
+which remote it is (number and key) is set by pairing it from the relay page.
 
 ---
 
@@ -65,26 +66,29 @@ Re-generate after measuring parts: `python hardware/remote_case/make_case.py`.
 2. Wi-Fi SSID/password (relay only).
 3. Gate link keys: from each gate's status page (One-tap links, the `k=` value).
    Front = 192.168.2.13, back = 192.168.2.12.
-4. Two remote keys: run twice and paste each into `REMOTE_KEYS`:
-   `python -c "import os;print(', '.join(hex(b) for b in os.urandom(16)))"`
-5. Build all three roles from the same `secrets.h`.
+4. `REMOTE_SETUP_PASS`: the Wi-Fi password of each remote's setup hotspot, 8-63
+   characters, **not** the same as `RELAY_PAGE_PASS` (a stolen remote gives it away).
+5. Build both roles from the same `secrets.h`. Remote keys are not in `secrets.h`:
+   the relay makes them when you add a remote (see [Pairing a remote](#pairing-a-remote)).
+   (`REMOTE_KEYS` only seeds remotes 1 and 2 on a relay's first boot, from older
+   setups; leave it zero for a new one.)
 
-Lost a remote: on the relay page press **Disable** (or **New key**) for it. The other
-remote keeps working.
+Lost a remote: on the relay page press **Disable**, **New key** or **Remove** for it.
+The other remotes keep working.
 
 ## Build and flash
 
-From an ESP-IDF v5.4.4 shell, in `lora/`:
+From an ESP-IDF **v6.1.1** shell (see [DEV_SETUP.md](DEV_SETUP.md)), in `lora/`:
 
 ```
 idf.py -B build_relay   -D SDKCONFIG=build_relay/sdkconfig   -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.relay"   build
-idf.py -B build_remote1 -D SDKCONFIG=build_remote1/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.remote1" build
-idf.py -B build_remote2 -D SDKCONFIG=build_remote2/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.remote2" build
-idf.py -B build_remote1 -p COMx flash monitor
+idf.py -B build_remote  -D SDKCONFIG=build_remote/sdkconfig  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.remote"  build
+idf.py -B build_remote -p COMx flash monitor
 ```
 
 A remote sleeps almost all the time and then is not on USB. To flash it: hold
-**OPEN + CLOSE for 3 s** — the LED goes cyan and it stays awake for 60 s.
+**OPEN + CLOSE for 3 s** — the LED goes cyan and it stays awake for 120 s (the same
+window runs the setup hotspot, see below). Flashing keeps the remote's pairing.
 Stuck firmware: open the case, hold BOOT while plugging in USB.
 
 Range test before mounting: add `;sdkconfig.bench` to the defaults of a relay and a
@@ -96,8 +100,19 @@ blinks green on each echo. Walk to where you will use it.
 Same XIAO kit and the same printed case as the remotes, **without a battery**,
 powered all the time through USB-C from any decent 5 V phone charger (1 A or more).
 No Hi-Link, fuse or varistor needed: the charger is the certified mains part.
-Its unused button/LED/switch holes can take caps or stay open (it lives indoors).
+Wire its buttons, slide switch and LED exactly like a remote (see [Remote wiring](#remote-wiring),
+no battery or divider): the relay then works as a gate control by itself.
 The XIAO's charge LED may flicker with no battery fitted: harmless.
+
+**Relay buttons.** Same as a remote: OPEN, double-click OPEN = partial, CLOSE; the other
+button while the gate moves stops it; the slide switch picks the gate; same LED colours.
+A press joins the same queue as remote presses, so a remote and the relay never fight.
+A relay with no buttons wired works as before (the pins read "not pressed").
+
+**Hold OPEN + CLOSE for 3 s**: the relay turns on its hotspot **LoRa-Relay** (password
+`RELAY_PAGE_PASS`) for 10 minutes, LED steady cyan. Join it and open
+`http://192.168.4.1/`, e.g. to pick a new Wi-Fi. Hold both again to turn it off early.
+Holding both buttons never moves a gate.
 
 Put it **anywhere with house Wi-Fi** (it reaches the gates over Wi-Fi), as high as
 practical and towards the road/gates, with the antenna vertical: the remotes need
@@ -121,15 +136,22 @@ the router like the gates). Any user name, password = `RELAY_PAGE_PASS` from
 `secrets.h`. If the relay cannot join Wi-Fi for 60 s it also runs a hotspot
 **LoRa-Relay** (same password): join it and open `http://192.168.4.1/`.
 
-- **Remotes**: last used (time, gate, command, result), battery (LOW below 3.5 V),
-  signal (RSSI / SNR of its last press). A sleeping remote can't be pinged: these
+- **Remotes**: a table with one row per remote: enabled, battery (% and volts; LOW below
+  3.5 V), last used (time, gate, command, result), signal (RSSI / SNR) and firmware. The %
+  is a rough LiPo estimate (0 % = 3.3 V cutoff, 100 % = 4.2 V). Below it, a card per
+  remote holds its buttons. A sleeping remote can't be pinged: these
   are from its last press.
+  - **Add remote**: give it a name (e.g. a family member's); the relay takes the lowest
+    free number (1-16), makes a key and shows the **pairing code** once.
   - **Disable / Enable**: a disabled remote is ignored (red, one long blink).
-  - **New key**: makes a random key, shows it **once** in `secrets.h` format;
-    the remote stops working until reflashed with it. Use this for a lost remote.
-  - **Set key**: paste a key (32 hex), e.g. to match a remote you reflashed.
+  - **New key**: makes a new key and shows a new pairing code; the remote stops working
+    until it is paired again. Use this for a lost remote you may get back.
+  - **Set key**: paste a pairing code (`<number>-<32 hex>`) for this remote, e.g. one
+    you kept from before.
+  - **Rename** / **Remove**: Remove forgets the key and frees the number for the next
+    remote added.
 - **Firmware**: the header shows the relay's build (`git describe`, e.g. `64da11a`, with
-  `-dirty` if built from uncommitted changes); each remote card shows the commit the
+  `-dirty` if built from uncommitted changes); the remotes table shows the commit the
   remote reported on its last press and whether it matches the relay. Remotes and
   relay must run matching firmware when the radio messages change.
 - **Gates**: IP and link key per gate, **Test** calls the gate's `/status`. Changing
@@ -137,13 +159,36 @@ the router like the gates). Any user name, password = `RELAY_PAGE_PASS` from
 - **Remote settings** (per remote): TX power and double-click window. Saved on the
   page as a new version, sent in the reply to that remote's next press, then shown
   as *applied*. Out-of-range values are ignored by the remote.
-- **Wi-Fi / TX power**: saved now, applied after **Reboot**.
+- **Wi-Fi / TX power**: saved now, applied after **Reboot**. **Scan for networks** lists
+  what the relay can see (strongest first): pick one, type its password, Save, Reboot.
+- **Relay buttons** row (top of the remotes table): the last press on the relay itself
+  (or the console `req`).
+- **Log** (header link): the last 6 KB of the relay's log, oldest first; **Live view**
+  refreshes every 3 s. It shows presses, gate calls and results, Wi-Fi and hotspot
+  events; keys and pairing codes are never logged.
 - **Reset to defaults**: Wi-Fi, gates and TX power back to `secrets.h`. Remote
   keys and enabled/disabled are kept, so a revoked remote stays revoked.
 
 Settings saved on the page win over `secrets.h`; editing `secrets.h` only changes
 a relay that has never saved that setting (or after Reset). USB console:
 `config reset` does the same as the button.
+
+## Pairing a remote
+
+A new or re-keyed remote blinks **purple ×2 (long)** on any press and sends nothing.
+
+1. Relay page: **Add remote**, type a name, **Add**. Copy the pairing code it shows
+   (`3-9f1c…`): it is shown only once (press **New key** later for a fresh one).
+2. On the remote, hold **OPEN + CLOSE** until the LED turns cyan (3 s).
+3. On a phone, join Wi-Fi **GateRemote-XXXX** with `REMOTE_SETUP_PASS`.
+4. Scan the pairing page's **QR code** with the phone's camera (it opens
+   `http://192.168.4.1/` with the code filled in), or open that page and paste the code.
+   Tap **Save**. The page says
+   "Saved as remote N"; the remote sleeps a few seconds later.
+5. Press OPEN: it should work like any remote.
+
+The hotspot is up for 120 s from the cyan light. Holding both buttons never sends a
+gate command. The page never shows the stored key; a new code just replaces it.
 
 ## LED
 
@@ -159,9 +204,11 @@ a relay that has never saved that setting (or after Reset). USB console:
 | red ×4 fast | relay answered but could not reach the gate (Wi-Fi/gate down) |
 | purple ×1 after any of the above | battery low, charge soon |
 | purple ×3 | battery too low, nothing sent — charge it |
+| purple ×2 long | not paired yet, nothing sent — see [Pairing a remote](#pairing-a-remote) |
+| cyan, steady | both buttons held: setup hotspot and USB flashing for 120 s |
 
 Buttons: OPEN, double-click OPEN = partial open, CLOSE. Pressing the other button
-while the gate moves stops it (from either remote). The slide switch picks the gate.
+while the gate moves stops it (from any remote). The slide switch picks the gate.
 A button held down (stuck, or squeezed in a pocket) does not keep transmitting:
 the remote ignores it and re-checks once a minute until it is released.
 
@@ -188,8 +235,9 @@ The 5050 LED is the part to tune the resistors on (by eye). Until it can be sold
 5 mm common-cathode RGB LED tests all the logic; only the colour balance differs.
 
 **Setup.** Run the mock gate on the PC and point the relay's `GATE_IP` at `"<pc-ip>:8080"`
-with the same key (see [Relay](#relay)), real Wi-Fi details and random `REMOTE_KEYS` in
-`secrets.h`. Flash the relay, then `build_remote1` to the test board.
+with the same key (see [Relay](#relay)), real Wi-Fi details and a `REMOTE_SETUP_PASS` in
+`secrets.h`. Flash the relay, then `build_remote` to the test board and pair it
+(see [Pairing a remote](#pairing-a-remote)).
 
 **Checks** (the mock gate takes `--travel` seconds per move, 8 by default):
 
@@ -204,7 +252,8 @@ with the same key (see [Relay](#relay)), real Wi-Fi details and random `REMOTE_K
 | Stop the mock gate | red ×4 fast |
 | Unplug the relay | red, one long |
 | Hold a button down | no repeated sends; re-checks once a minute |
-| Hold OPEN + CLOSE 3 s | cyan, awake 60 s (flash it now) |
+| Hold OPEN + CLOSE 3 s | cyan, awake 120 s with the setup hotspot (flash it now); no gate command |
+| Press before pairing | purple ×2 long, nothing sent |
 | LiPo on, USB unplugged, press | relay page battery within 0.1 V of a multimeter on BAT+/BAT− (else set `BATT_CORRECTION_MV`) |
 | Relay page | the remote's card: last press, RSSI/SNR, firmware; battery voltage from its last press |
 

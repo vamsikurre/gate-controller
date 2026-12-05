@@ -39,6 +39,18 @@ static void test_batt_unknown_is_ok(void)
     assert(rm_batt_classify(999) == RM_BATT_OK);
 }
 
+/* LiPo voltage -> rough charge %: 0 at the 3.3 V cutoff, 100 at 4.2 V, interpolated, clamped. */
+static void test_batt_percent(void)
+{
+    assert(rm_batt_percent(4250) == 100);
+    assert(rm_batt_percent(4200) == 100);
+    assert(rm_batt_percent(3840) == 50);
+    assert(rm_batt_percent(3760) > 20 && rm_batt_percent(3760) < 35);   /* bench board: 3.76 V */
+    assert(rm_batt_percent(3300) == 0);
+    assert(rm_batt_percent(3000) == 0);
+    for (uint32_t mv = 3300; mv < 4200; mv += 10) assert(rm_batt_percent(mv) <= rm_batt_percent(mv + 10));
+}
+
 static void test_batt_thresholds(void)
 {
     assert(rm_batt_classify(1000) == RM_BATT_CUTOFF_STATE);
@@ -96,16 +108,48 @@ static void test_settings_out_of_range_ignored(void)
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) assert(!rm_settings_valid(&bad[i]));
 }
 
+/* The second button is watched for at least RM_BOTH_WAIT_MS, even with a short double-click window. */
+static void test_cmd_for(void)
+{
+    assert(rm_cmd_for(false, 1) == LR_CMD_CLOSE);
+    assert(rm_cmd_for(true, 1) == LR_CMD_OPEN);
+    assert(rm_cmd_for(true, 2) == LR_CMD_PARTIAL);
+    assert(rm_cmd_for(true, 3) == LR_CMD_PARTIAL);
+}
+
+static void test_both_window(void)
+{
+    assert(rm_both_window_ms(true, 200) == RM_BOTH_WAIT_MS);
+    assert(rm_both_window_ms(true, 400) == 400);
+    assert(rm_both_window_ms(true, 1000) == 1000);
+    assert(rm_both_window_ms(false, 1000) == RM_BOTH_WAIT_MS);
+}
+
+static void test_both_pressed(void)
+{
+    bool late[60] = { 0 };
+    for (int i = 50; i < 60; i++) late[i] = true;   /* second button at 250 ms (5 ms samples) */
+    assert(rm_both_pressed(late, 60, 3));
+    bool blip[60] = { 0 };
+    blip[10] = true;                                  /* 5 ms bounce */
+    assert(!rm_both_pressed(blip, 60, 3));
+    blink_is(RM_NOT_SET_UP, LED_PURPLE, 2, 600, 300);
+}
+
 int main(void)
 {
     test_led_table();
     test_batt_unknown_is_ok();
     test_batt_thresholds();
+    test_batt_percent();
     test_presses_single();
     test_presses_double();
     test_presses_bounce_ignored();
     test_settings_valid();
     test_settings_out_of_range_ignored();
+    test_both_pressed();
+    test_both_window();
+    test_cmd_for();
     puts("test_remote_logic OK");
     return 0;
 }
