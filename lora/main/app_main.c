@@ -1,5 +1,5 @@
 /* LoRa gate remote: one firmware, two roles chosen at build time
- * (sdkconfig.remote1 / sdkconfig.remote2 / sdkconfig.relay). */
+ * (sdkconfig.remote / sdkconfig.relay). */
 #include <stdio.h>
 #include <string.h>
 #include "sdkconfig.h"
