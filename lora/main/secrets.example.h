@@ -10,7 +10,7 @@
 #define RELAY_PAGE_PASS "change-me-123"
 
 /* Remote only: password of a remote's setup hotspot GateRemote-XXXX (8-63 chars).
- * Leave it out to use RELAY_PAGE_PASS. */
+ * Use a different password from RELAY_PAGE_PASS: every remote's firmware carries this one. */
 #define REMOTE_SETUP_PASS "change-me-456"
 
 /* Relay only: house Wi-Fi */

@@ -11,6 +11,7 @@
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_netif.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
@@ -21,10 +22,10 @@
 #include "web_util.h"
 
 #ifndef REMOTE_SETUP_PASS
-#define REMOTE_SETUP_PASS RELAY_PAGE_PASS   /* one password to remember unless set separately */
+#error "add REMOTE_SETUP_PASS to secrets.h (see secrets.example.h); not the relay page password, which a stolen remote would give away"
 #endif
 _Static_assert(sizeof REMOTE_SETUP_PASS - 1 >= 8 && sizeof REMOTE_SETUP_PASS - 1 <= 63,
-               "REMOTE_SETUP_PASS (or RELAY_PAGE_PASS) must be 8-63 characters: the hotspot would be open");
+               "REMOTE_SETUP_PASS must be 8-63 characters: the hotspot would be open");
 
 static const char *TAG = "setup";
 
@@ -53,6 +54,7 @@ bool remote_creds_save(uint8_t rid, const uint8_t key[16])
 }
 
 static uint32_t s_batt_mv;
+static char s_tok[17];                   /* per-window form token: a page from elsewhere cannot post /save */
 static volatile int64_t s_saved_at_us;   /* 0 until a code is saved */
 
 static void send_page(httpd_req_t *req, const char *msg)
@@ -60,7 +62,7 @@ static void send_page(httpd_req_t *req, const char *msg)
     uint8_t rid, key[16], fw[4] = { 0 };
     bool set = remote_creds_load(&rid, key);
     memset(key, 0, sizeof key);
-    char fwhex[9], buf[900];
+    char fwhex[9], buf[1200];
     wu_fw_from_version(esp_app_get_description()->version, fw);
     wu_fw_hex(fw, fwhex);
     char state[40];
@@ -73,12 +75,14 @@ static void send_page(httpd_req_t *req, const char *msg)
              "input{width:100%%;font-size:1.1em;padding:6px;box-sizing:border-box}button{font-size:1.1em;padding:6px 16px;margin-top:8px}"
              ".msg{padding:8px;border-radius:6px;background:#eef}</style></head><body>"
              "<h1>Gate remote</h1><p>%s &middot; battery %lu.%02lu V &middot; firmware <code>%s</code></p>%s%s%s"
-             "<form method=post action=/save><label>Pairing code<br>"
+             "<form method=post action=/save><input type=hidden name=t value=%s><label>Pairing code<br>"
              "<input type=text name=code autocomplete=off autocapitalize=off spellcheck=false placeholder='3-9f1c...'></label>"
              "<button>Save</button></form></body></html>",
              state, (unsigned long)(s_batt_mv / 1000), (unsigned long)((s_batt_mv % 1000) / 10), fwhex,
-             msg ? "<p class=msg>" : "", msg ? msg : "", msg ? "</p>" : "");
+             msg ? "<p class=msg>" : "", msg ? msg : "", msg ? "</p>" : "", s_tok);
     httpd_resp_set_type(req, "text/html");
+    httpd_resp_set_hdr(req, "X-Frame-Options", "DENY");
+    httpd_resp_set_hdr(req, "Content-Security-Policy", "frame-ancestors 'none'");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     httpd_resp_sendstr(req, buf);
 }
@@ -108,6 +112,11 @@ static esp_err_t save_post(httpd_req_t *req)
         return ESP_OK;
     }
     body[len] = 0;
+    char tok[24];
+    if (!wu_form_get(body, "t", tok, sizeof tok) || strcmp(tok, s_tok) != 0) {
+        send_page(req, "This page expired. Try again.");
+        return ESP_OK;
+    }
     if (!wu_form_get(body, "code", code, sizeof code) || !wu_parse_pairing(code, &rid, key)) {
         send_page(req, "That code is not valid. Copy it again from the relay page.");
         return ESP_OK;
@@ -130,6 +139,9 @@ void remote_setup_run(uint32_t window_ms, uint32_t batt_mv)
 {
     s_batt_mv = batt_mv;
     s_saved_at_us = 0;
+    uint8_t rnd[8];
+    esp_fill_random(rnd, sizeof rnd);
+    for (int i = 0; i < 8; i++) sprintf(s_tok + 2 * i, "%02x", rnd[i]);
     int64_t end_us = esp_timer_get_time() + (int64_t)window_ms * 1000;
 
     if (esp_netif_init() != ESP_OK || esp_event_loop_create_default() != ESP_OK) {
