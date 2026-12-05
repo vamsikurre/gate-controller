@@ -36,6 +36,10 @@ venv, CMake, Ninja and toolchains, side by side.
 
 - `firmware/` (gate controller, `esp32`, RainMaker): **v5.4.5**. The live gates run it;
   move it only with an OTA test plan.
+  **Planned:** move to v6.1.1 when the gate boards can be reached with a USB cable, so the
+  bootloader is reflashed too (an OTA only replaces the app). Trial build 2026-12-05: clean,
+  0 warnings, IRAM 99.6% -> 91.8% (10.7 KB free), image 1.65 MB (10% of the slot free),
+  esp_rainmaker 1.17.1 unchanged. Not yet run on hardware.
 - `lora/` (remote and relay, `esp32s3`): **v6.1.1**. RadioLib 7.4.0 and espressif/qrcode
   are fetched by the component manager on the first build.
 
