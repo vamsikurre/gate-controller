@@ -97,14 +97,19 @@ def main():
     report("board stack vs back", overlap(stack, back))
     check("board stack held by the cradle", gap(stack, back) <= 0.3, f"gap {gap(stack, back):.2f}")
     sx, sy = rc.STACK_X, rc.USB_Y
-    plug = (box(sx - 6.0, sy - 3.25, -10.0, sx + 6.0, sy + 3.25, rc.STACK_Z0)          # overmold
+    plug = (box(sx - 6.0, sy - 3.5, -10.0, sx + 6.0, sy + 3.5, rc.STACK_Z0)            # overmold 12 x 7
             + box(sx - 4.2, sy - 1.3, rc.STACK_Z0, sx + 4.2, sy + 1.3, rc.STACK_Z0 + 6.6))  # tongue
-    report("USB-C plug vs front", overlap(plug, front))
+    report("USB-C plug vs front", overlap(plug, front), gap(front, plug), 0.5)   # USB_Y is from a drawing: keep margin
     report("USB-C plug vs back", overlap(plug, back))
     s = rc.STACK_BOX
     ufl = box(s[0], s[4], s[5] - 8.0, s[3], s[4] + rc.UFL_KEEP, s[5])
     report("U.FL keep-out vs front", overlap(ufl, front))
     report("U.FL keep-out vs back", overlap(ufl, back))
+    # Wi-Fi pigtail's U.FL plug on the XIAO (component side, under the Wio) near the stack's top
+    # end: mated plug + cable up to 2.5 above the XIAO PCB, cable leaving over the top end
+    ufl_x = box(s[0], rc.STACK_Y0 + 1.0, s[5] - 6.0, s[3], rc.STACK_Y0 + 1.0 + 2.5, s[5] + 3.0)   # cable turns sideways under the pillars
+    report("Wi-Fi U.FL plug + cable vs back (stop tab)", overlap(ufl_x, back))
+    report("Wi-Fi U.FL plug + cable vs front", overlap(ufl_x, front))
 
     # --- Task 3: antenna jacks on the top face
     check("antennas >= 30 mm apart", abs(rc.JACK_X[1] - rc.JACK_X[0]) >= 30.0)
@@ -170,6 +175,10 @@ def main():
         lever = box(xi - 0.01, sy - 0.75, sz + pos * 1.0 - 0.75, xi + 3.0, sy + 0.75, sz + pos * 1.0 + 0.75)
         report(f"slide lever (position {pos:+d}) through slot", overlap(front, lever), gap(front, lever), 0.1)
     check("slide lever ~2.2 proud of the wall at the slot (as on the remote)", 3.17 - rc.SW_FACE_T >= 2.1, "")
+    under = box(xi - mc.SW_BODY_D + 0.1, sy + mc.SW_BODY_H / 2 + mc.SW_CLEAR + mc.SW_WALL + 0.1, sz - 4.0,
+                xi - 0.1, rc.D - rc.FRONT_T - 0.1, sz + 4.0)
+    check("SS-12D00 pocket block reaches the front wall (no support when printed face down)",
+          abs(overlap(front, under) - under.volume()) < 0.01, f"{overlap(front, under):.1f} of {under.volume():.1f}")
     path = box(xi - mc.SW_BODY_D - 10, sy - mc.SW_BODY_H / 2, sz - mc.SW_BODY_L / 2, xi - 0.3, sy + mc.SW_BODY_H / 2, sz + mc.SW_BODY_L / 2)
     report("SS-12D00 slides into its pocket (path from the cavity)", overlap(front, path) + overlap(back, path), gap(front, path), 0.1)
 

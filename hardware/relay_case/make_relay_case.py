@@ -46,7 +46,7 @@ STACK_Y0 = BACK_T + 1.5
 STACK_BOX = (STACK_X - mc.STACK_W / 2, STACK_Y0, STACK_Z0,
              STACK_X + mc.STACK_W / 2, STACK_Y0 + mc.STACK_H, STACK_Z0 + mc.STACK_L)
 USB_Y = STACK_Y0 + 1.0 + 1.6     # receptacle centre: XIAO PCB 1.0 + half the 3.2 receptacle. Caliper-check!
-USB_OPEN = (12.5, 7.0, 0.7)      # w (x), h (y), corner r: clears a typical overmolded USB-C plug
+USB_OPEN = (13.0, 9.0, 0.7)      # w (x), h (y), corner r: 0.5 round a 12 x 7 overmolded plug, 1 more in front (USB_Y is from a drawing)
 UFL_KEEP = 3.0                   # free above the XIAO's U.FL plug (the Wi-Fi pigtail)
 CRADLE_CLR, RAIL_T = 0.2, 1.6
 # ---- antenna jacks on the top face: LoRa SMA at -x, Wi-Fi RP-SMA at +x ---------------------
@@ -141,7 +141,7 @@ def controls_front(m):
     # SS-12D00: pocket against the +x wall, open towards the cavity (pins); slot through the wall
     pl, ph = mc.SW_BODY_L / 2 + mc.SW_CLEAR, mc.SW_BODY_H / 2 + mc.SW_CLEAR
     m += cube(SW_X_IN - mc.SW_BODY_D, SW_Y - ph - mc.SW_WALL, SW_Z - pl - mc.SW_WALL,
-              SW_X_IN + 0.01, SW_Y + ph + mc.SW_WALL, SW_Z + pl + mc.SW_WALL)
+              SW_X_IN + 0.01, D - FRONT_T + 0.01, SW_Z + pl + mc.SW_WALL)   # up to the front wall: no overhang face down
     m -= cube(SW_X_IN - mc.SW_BODY_D - 1, SW_Y - ph, SW_Z - pl, SW_X_IN, SW_Y + ph, SW_Z + pl)
     m -= cube(SW_X_IN - 2, SW_Y - mc.SLOT_H / 2, SW_Z - mc.SLOT_L / 2, W / 2 + 1, SW_Y + mc.SLOT_H / 2, SW_Z + mc.SLOT_L / 2)
     r = mc.SW_RECESS
@@ -263,7 +263,8 @@ def build_back():
     rail_y = s[1] + 0.6 * mc.STACK_H
     for x0 in (s[0] - CRADLE_CLR - RAIL_T, s[3] + CRADLE_CLR):
         m += cube(x0, BACK_T - 0.01, s[2], x0 + RAIL_T, rail_y, s[5])
-    m += cube(s[0] - CRADLE_CLR - RAIL_T, BACK_T - 0.01, s[5] + 0.3, s[3] + CRADLE_CLR + RAIL_T, s[1] + 3.0, s[5] + 1.9)
+    # stop tab over the XIAO PCB's end only (1.0 thick): the Wi-Fi pigtail's U.FL plug sits just above it
+    m += cube(s[0] - CRADLE_CLR - RAIL_T, BACK_T - 0.01, s[5] + 0.3, s[3] + CRADLE_CLR + RAIL_T, s[1] + 1.0, s[5] + 1.9)
     m = controls_back(m)
     m = keyholes(m)
     inside = lip_outline(BACK_T - 0.01, SEAM_Y - 0.1)     # bosses stay LIP_CLR off the shell walls
