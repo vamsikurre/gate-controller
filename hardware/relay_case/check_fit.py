@@ -173,6 +173,28 @@ def main():
     path = box(xi - mc.SW_BODY_D - 10, sy - mc.SW_BODY_H / 2, sz - mc.SW_BODY_L / 2, xi - 0.3, sy + mc.SW_BODY_H / 2, sz + mc.SW_BODY_L / 2)
     report("SS-12D00 slides into its pocket (path from the cavity)", overlap(front, path) + overlap(back, path), gap(front, path), 0.1)
 
+    # --- Task 5: fins, label, window mounting
+    for kz in rc.KEY_Z:
+        for z, where in ((kz, "entry"), (kz + rc.KEY_SLOT_L, "hanging")):   # case drops: the head ends up higher in it
+            head = rc.ycyl(6.0, rc.BACK_T - 1.5, rc.BACK_T - 1.5 + 1.2, 0, z) + rc.ycyl(3.0, -1.0, rc.BACK_T - 1.5, 0, z)
+            report(f"suction-cup head in keyhole z={kz:.0f} ({where}) vs back", overlap(head, back))
+            report(f"suction-cup head in keyhole z={kz:.0f} ({where}) vs front", overlap(head, front))
+            report(f"suction-cup head in keyhole z={kz:.0f} ({where}) vs board stack", overlap(head, stack))
+        hang = rc.ycyl(6.0, -1.0, rc.BACK_T - 1.5 - 0.05, 0, kz + rc.KEY_SLOT_L)
+        check(f"keyhole z={kz:.0f} holds the head when hanging", overlap(hang, back) > 1.0, f"{overlap(hang, back):.1f}")
+    vhb = mf.CrossSection.square([40.0, 40.0]).translate([-20.0, 4.0]).area()
+    sec = (back ^ box(-20, 0.0, 4, 20, 0.1, 44)).volume() / 0.1
+    check("VHB area on the back face is solid and flat (x +/-20, z 4..44)", abs(sec - vhb) < 0.01 * vhb, f"{sec:.1f} of {vhb:.1f}")
+    for x, z in rc.SCREW_XZ:
+        well = rc.ycyl(rc.WELL_D - 0.1, rc.WELL_FLOOR_Y + 0.05, rc.D + 5, x, z)
+        report(f"screw ({x:+.0f},{z:.0f}) reachable from the front", overlap(well, front) + overlap(well, back))
+    check("front face is one flat plane (prints face down)", abs(front.bounding_box()[4] - rc.D) < 1e-6)
+    for sgn in (-1, 1):
+        x0, x1 = sorted((sgn * rc.FIN_X[0], sgn * rc.FIN_X[1]))
+        probe = box(x0, rc.D - 0.6, 40, x1, rc.D - 0.01, 41) - front
+        check(f"fins on the {'left' if sgn < 0 else 'right'}: >= 3 grooves", len(probe.decompose()) >= 3, str(len(probe.decompose())))
+    check("fin grooves leave >= 1.6 of front wall", rc.FRONT_T - rc.FIN_GROOVE[1] >= 1.6)
+
     print("ALL FITS OK" if ok else "FIT PROBLEMS")
     return 0 if ok else 1
 

@@ -81,6 +81,16 @@ SW_Y = BACK_T + 9.0              # switch centre in depth: clear of the back pla
 SW_X_IN = W / 2 - WALL           # inner face of the +x wall
 SW_FACE_T = 1.0                  # wall left at the slot (the remote's source wall): lever ~2.2 proud
 DOOR_DX = mc.CAP_HOLE / 2 + 1.0 + (mc.DOOR_W + 0.9)   # door symbol centre, left of each button
+# ---- look and mounting ----------------------------------------------------------------
+FIN_GROOVE = (1.6, 1.2)          # w, deep: grooves cut into the flat front leave 1.6 ribs
+FIN_PITCH = 3.2
+FIN_X = (13.0, W / 2 - 5 - WELL_D / 2 - 0.6)   # each side: from the label band to short of the corner wells
+FIN_Z = (CTRL_Z[0], H - 8.0)
+LABEL = (11.0, LED_Z + 6.0, H - 10.0)          # half-width, z0, z1
+LABEL_GROOVE = 0.6
+LABEL_H = 4.0                    # cap height of GATE / RELAY
+KEY_Z = (H - 30.0, H - 14.0)     # keyhole head holes on x = 0; the slot runs UP (the case drops onto the heads)
+KEY_HEAD_D, KEY_SLOT_W, KEY_SLOT_L, KEY_CHANNEL = 7.0, 3.4, 7.0, 1.5
 
 
 def cube(x0, y0, z0, x1, y1, z1):
@@ -164,7 +174,49 @@ def marks(m):
     ly = SW_Y + mc.SW_MARK_Z
     for ch, dz in (("F", -mc.SW_MARK_DX), ("B", mc.SW_MARK_DX)):
         m, vol[ch] = mc.engrave(m, mc.letter(ch, mc.SW_MARK_H), lambda u, v, dz=dz: (-(ly + u), SW_Z + dz + v), 1, mc.MARK_WALL_D)
-    return m.rotate([0, 0, -90]), vol
+    m = m.rotate([0, 0, -90])
+    hw, z0, z1 = LABEL
+    for key, zc in (("GATE", z0 + (z1 - z0) * 0.68), ("RELAY", z0 + (z1 - z0) * 0.32)):
+        m, vol[key] = mc.engrave(m, word(key, LABEL_H), lambda u, v, zc=zc: (u, zc + v), 1, mc.MARK_LID_D)
+    return m, vol
+
+
+def word(text, h):
+    """Bold word outlines (u, v), cap height h, centred; letters spaced by their own widths."""
+    gap = 0.15 * h
+    glyphs = [mc.letter(ch, h) for ch in text]
+    widths = [max(q[:, 0].max() for q in g) - min(q[:, 0].min() for q in g) for g in glyphs]
+    x = -(sum(widths) + gap * (len(text) - 1)) / 2
+    out = []
+    for g, w in zip(glyphs, widths):
+        out += [q + [x + w / 2, 0] for q in g]
+        x += w + gap
+    return out
+
+
+def look_front(m):
+    """Fin grooves either side of the label band, label panel outline."""
+    gw, gd = FIN_GROOVE
+    n = int((FIN_X[1] - FIN_X[0] - gw) // FIN_PITCH) + 1
+    for sgn in (-1, 1):
+        for k in range(n):
+            xc = sgn * (FIN_X[0] + gw / 2 + k * FIN_PITCH)
+            m -= cube(xc - gw / 2, D - gd, FIN_Z[0], xc + gw / 2, D + 1, FIN_Z[1])
+    hw, z0, z1 = LABEL
+    g = LABEL_GROOVE
+    m -= cube(-hw, D - mc.MARK_LID_D, z0, hw, D + 1, z1) - cube(-hw + g, D - 1, z0 + g, hw - g, D + 2, z1 - g)
+    return m
+
+
+def keyholes(m):
+    """Head hole + slot running up, through the plate; head channel behind, from the inner face."""
+    for z in KEY_Z:
+        m -= ycyl(KEY_HEAD_D, -1, BACK_T + 1, 0, z)
+        m -= cube(-KEY_SLOT_W / 2, -1, z, KEY_SLOT_W / 2, BACK_T + 1, z + KEY_SLOT_L)
+        m -= ycyl(KEY_SLOT_W, -1, BACK_T + 1, 0, z + KEY_SLOT_L)          # round end the neck rests in
+        m -= ycyl(KEY_HEAD_D, BACK_T - KEY_CHANNEL, BACK_T + 1, 0, z + KEY_SLOT_L)
+        m -= cube(-KEY_HEAD_D / 2, BACK_T - KEY_CHANNEL, z, KEY_HEAD_D / 2, BACK_T + 1, z + KEY_SLOT_L)
+    return m
 
 
 def shell_outer():
@@ -190,6 +242,7 @@ def build_front():
         m -= ycyl(WELL_D, WELL_FLOOR_Y, D + 1, x, z)
     m = jacks(m)
     m = controls_front(m)
+    m = look_front(m)
     # USB-C opening in the bottom wall, run out to the shell's back edge (a closed hole would
     # leave only a 0.6 mm strip behind it)
     w, h, r = USB_OPEN
@@ -212,6 +265,7 @@ def build_back():
         m += cube(x0, BACK_T - 0.01, s[2], x0 + RAIL_T, rail_y, s[5])
     m += cube(s[0] - CRADLE_CLR - RAIL_T, BACK_T - 0.01, s[5] + 0.3, s[3] + CRADLE_CLR + RAIL_T, s[1] + 3.0, s[5] + 1.9)
     m = controls_back(m)
+    m = keyholes(m)
     inside = lip_outline(BACK_T - 0.01, SEAM_Y - 0.1)     # bosses stay LIP_CLR off the shell walls
     for x, z in SCREW_XZ:
         m += cube(x - BOSS / 2, BACK_T - 0.01, z - BOSS / 2, x + BOSS / 2, SEAM_Y - 0.1, z + BOSS / 2) ^ inside
@@ -233,7 +287,8 @@ def main():
     back = build_back()
     # self-check: every mark cut its full outline at its depth (none lost off an edge or into a hole)
     for k, polys, d in (("close", mc.door_symbol(False), mc.MARK_LID_D), ("open", mc.door_symbol(True), mc.MARK_LID_D),
-                        ("F", mc.letter("F", mc.SW_MARK_H), mc.MARK_WALL_D), ("B", mc.letter("B", mc.SW_MARK_H), mc.MARK_WALL_D)):
+                        ("F", mc.letter("F", mc.SW_MARK_H), mc.MARK_WALL_D), ("B", mc.letter("B", mc.SW_MARK_H), mc.MARK_WALL_D),
+                        ("GATE", word("GATE", LABEL_H), mc.MARK_LID_D), ("RELAY", word("RELAY", LABEL_H), mc.MARK_LID_D)):
         want = mf.CrossSection(polys, mf.FillRule.EvenOdd).area() * d
         assert abs(vol[k] - want) < 0.02 * want, (k, vol[k], want)
     assert abs(PILLAR_TOP_Y + mc.CAP_FLANGE_T + mc.SWITCH_H + 0.2 - (D - CTRL_T)) < 1e-9
