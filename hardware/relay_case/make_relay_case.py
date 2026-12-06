@@ -39,6 +39,16 @@ BOSS = 8.0
 SEAM_Y = BACK_T + SCREW_BITE     # front corner column meets the back boss here
 WELL_FLOOR_Y = SEAM_Y + SCREW_L - SCREW_BITE   # screw head seat; 5 mm of column under it
 SCREW_XZ = [(sx * (W / 2 - 5), z) for z in (5.0, H - 5.0) for sx in (-1, 1)]   # 5 from the edges: 1.6 wall beside the well
+# ---- board stack: stands upright, USB-C down, XIAO underside on the cradle -----------------
+STACK_X = 0.0
+STACK_Z0 = WALL + 0.5
+STACK_Y0 = BACK_T + 1.5
+STACK_BOX = (STACK_X - mc.STACK_W / 2, STACK_Y0, STACK_Z0,
+             STACK_X + mc.STACK_W / 2, STACK_Y0 + mc.STACK_H, STACK_Z0 + mc.STACK_L)
+USB_Y = STACK_Y0 + 1.0 + 1.6     # receptacle centre: XIAO PCB 1.0 + half the 3.2 receptacle. Caliper-check!
+USB_OPEN = (12.5, 7.0, 0.7)      # w (x), h (y), corner r: clears a typical overmolded USB-C plug
+UFL_KEEP = 3.0                   # free above the XIAO's U.FL plug (the Wi-Fi pigtail)
+CRADLE_CLR, RAIL_T = 0.2, 1.6
 
 
 def cube(x0, y0, z0, x1, y1, z1):
@@ -81,12 +91,27 @@ def build_front():
         m += cube(x - BOSS / 2, SEAM_Y, z - BOSS / 2, x + BOSS / 2, D - FRONT_T + 0.01, z + BOSS / 2) ^ shell_outer()
         m -= ycyl(SCREW_D, SEAM_Y - 1, D + 1, x, z)
         m -= ycyl(WELL_D, WELL_FLOOR_Y, D + 1, x, z)
+    # USB-C opening in the bottom wall, run out to the shell's back edge (a closed hole would
+    # leave only a 0.6 mm strip behind it)
+    w, h, r = USB_OPEN
+    cs = (mf.CrossSection.square([w - 2 * r, USB_Y + h / 2 - BACK_T + 1 - 2 * r])
+          .translate([STACK_X - w / 2 + r, BACK_T - 1 + r]).offset(r, mf.JoinType.Round, 2.0, 32))
+    m -= cs.extrude(WALL + 2).translate([0, 0, -1])
     return m
 
 
 def build_back():
     m = rbox(-W / 2, 0, 0, W / 2, BACK_T, H, CORNER_R)
     m += lip_outline(BACK_T - 0.01, BACK_T + LIP_H) - lip_outline(BACK_T - 1, BACK_T + LIP_H + 1, LIP_T)
+    s = STACK_BOX
+    m -= cube(s[0] - CRADLE_CLR - RAIL_T - 0.3, BACK_T - 0.5, -1, s[3] + CRADLE_CLR + RAIL_T + 0.3,
+              BACK_T + LIP_H + 1, WALL + LIP_CLR + LIP_T + 0.5)   # bottom lip out of the stack's and plug's way
+    # cradle: backing pad, side rails gripping the stack's edges, stop tab over its top
+    m += cube(s[0] + 1, BACK_T - 0.01, s[2] + 1, s[3] - 1, s[1], s[5] - 1)
+    rail_y = s[1] + 0.6 * mc.STACK_H
+    for x0 in (s[0] - CRADLE_CLR - RAIL_T, s[3] + CRADLE_CLR):
+        m += cube(x0, BACK_T - 0.01, s[2], x0 + RAIL_T, rail_y, s[5])
+    m += cube(s[0] - CRADLE_CLR - RAIL_T, BACK_T - 0.01, s[5] + 0.3, s[3] + CRADLE_CLR + RAIL_T, s[1] + 3.0, s[5] + 1.9)
     inside = lip_outline(BACK_T - 0.01, SEAM_Y - 0.1)     # bosses stay LIP_CLR off the shell walls
     for x, z in SCREW_XZ:
         m += cube(x - BOSS / 2, BACK_T - 0.01, z - BOSS / 2, x + BOSS / 2, SEAM_Y - 0.1, z + BOSS / 2) ^ inside

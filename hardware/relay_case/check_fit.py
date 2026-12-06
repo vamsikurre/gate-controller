@@ -91,6 +91,21 @@ def main():
               f"{overlap(screw, back):.2f} mm3")
         report(f"screw head ({x:+.0f},{z:.0f}) in its well", overlap(head, front))
 
+    # --- Task 2: board stack in its cradle, USB-C plug through the bottom
+    stack = box(*rc.STACK_BOX)
+    report("board stack vs front", overlap(stack, front))
+    report("board stack vs back", overlap(stack, back))
+    check("board stack held by the cradle", gap(stack, back) <= 0.3, f"gap {gap(stack, back):.2f}")
+    sx, sy = rc.STACK_X, rc.USB_Y
+    plug = (box(sx - 6.0, sy - 3.25, -10.0, sx + 6.0, sy + 3.25, rc.STACK_Z0)          # overmold
+            + box(sx - 4.2, sy - 1.3, rc.STACK_Z0, sx + 4.2, sy + 1.3, rc.STACK_Z0 + 6.6))  # tongue
+    report("USB-C plug vs front", overlap(plug, front))
+    report("USB-C plug vs back", overlap(plug, back))
+    s = rc.STACK_BOX
+    ufl = box(s[0], s[4], s[5] - 8.0, s[3], s[4] + rc.UFL_KEEP, s[5])
+    report("U.FL keep-out vs front", overlap(ufl, front))
+    report("U.FL keep-out vs back", overlap(ufl, back))
+
     print("ALL FITS OK" if ok else "FIT PROBLEMS")
     return 0 if ok else 1
 
