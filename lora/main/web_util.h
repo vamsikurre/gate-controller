@@ -27,6 +27,8 @@ bool wu_valid_name(const char *s);       /* remote name: 1..24 bytes, no control
 void wu_key_c_array(const uint8_t key[16], char *out, size_t cap);   /* "{ 0x1a, 0x2b, ... }" */
 bool wu_valid_ssid(const char *s);       /* 1..32 bytes */
 bool wu_valid_wifi_pass(const char *s);  /* "" or 8..63 bytes */
+bool wu_secret_eq(const char *a, const char *b);   /* equal strings; time independent of where they differ */
+bool wu_valid_page_pass(const char *s);  /* 8..63 printable ASCII: WPA2 hotspot key and Basic auth */
 bool wu_valid_power(int dbm);            /* 2..22 */
 
 /* Escape & < > " ' . Always terminated; returns the full escaped length. */

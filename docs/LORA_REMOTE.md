@@ -133,8 +133,13 @@ shows `/go`, the ACK and the FINAL the remotes would get.
 
 Open `http://<relay-ip>/` on the house Wi-Fi (the relay logs its IP; reserve it in
 the router like the gates). Any user name, password = `RELAY_PAGE_PASS` from
-`secrets.h`. If the relay cannot join Wi-Fi for 60 s it also runs a hotspot
-**LoRa-Relay** (same password): join it and open `http://192.168.4.1/`.
+`secrets.h` until it is changed on the page. If the relay cannot join Wi-Fi for 60 s it also
+runs a hotspot **LoRa-Relay** (same password): join it and open `http://192.168.4.1/`.
+
+- **Page password**: current password, then the new one twice (8-63 printable ASCII). Saved on
+  the relay; the browser asks for the new one right away, and the hotspot uses it the next time
+  it starts. **Reset to defaults** (page) or `config reset` (USB console) puts it back to
+  `RELAY_PAGE_PASS`: that, or a reflash, is the way back from a forgotten password.
 
 - **Remotes**: a table with one row per remote: enabled, battery (% and volts; LOW below
   3.5 V), last used (time, gate, command, result), signal (RSSI / SNR) and firmware. The %

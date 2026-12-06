@@ -352,13 +352,16 @@ static void ap_on(void)
     wifi_config_t ap = {0};
     strcpy((char *)ap.ap.ssid, AP_SSID);
     ap.ap.ssid_len = strlen(AP_SSID);
-    strncpy((char *)ap.ap.password, cfg_page_pass(), sizeof ap.ap.password - 1);
+    char pass[64];
+    cfg_page_pass(pass);
+    strncpy((char *)ap.ap.password, pass, sizeof ap.ap.password - 1);
     ap.ap.authmode = WIFI_AUTH_WPA2_PSK;
     ap.ap.max_connection = 2;
     ap.ap.channel = 1;
-    size_t pl = strlen(cfg_page_pass());
+    size_t pl = strlen(pass);
+    memset(pass, 0, sizeof pass);
     if (pl < 8 || pl > 63) {
-        ESP_LOGE(TAG, "RELAY_PAGE_PASS must be 8-63 chars: no hotspot (it would be open)");
+        ESP_LOGE(TAG, "page password must be 8-63 chars: no hotspot (it would be open)");
         return;
     }
     if (esp_wifi_set_mode(WIFI_MODE_APSTA) != ESP_OK || esp_wifi_set_config(WIFI_IF_AP, &ap) != ESP_OK) {

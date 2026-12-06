@@ -1,8 +1,8 @@
 /*
  * relay_web.c — config page: remotes (last use, battery, signal, keys, enable),
- * gates (IP, link key, test), Wi-Fi, TX power, reboot, reset.
+ * gates (IP, link key, test), Wi-Fi, TX power, page password, reboot, reset.
  *
- * Every URL needs HTTP Basic auth (any user, RELAY_PAGE_PASS). Every POST needs
+ * Every URL needs HTTP Basic auth (any user, the page password: RELAY_PAGE_PASS until changed). Every POST needs
  * the per-boot token `t` from the page's forms (CSRF). POSTs answer 303 to "/"
  * except "new key", whose reply is the only place the key is ever shown.
  */
@@ -75,9 +75,12 @@ static bool authed(httpd_req_t *req)
     char hdr[200] = {0};
     size_t len = httpd_req_get_hdr_value_len(req, "Authorization");
     if (len > 0 && len < sizeof hdr &&
-        httpd_req_get_hdr_value_str(req, "Authorization", hdr, sizeof hdr) == ESP_OK &&
-        wu_auth_ok(hdr, cfg_page_pass())) {
-        return true;
+        httpd_req_get_hdr_value_str(req, "Authorization", hdr, sizeof hdr) == ESP_OK) {
+        char pass[64];
+        cfg_page_pass(pass);
+        bool ok = wu_auth_ok(hdr, pass);
+        memset(pass, 0, sizeof pass);
+        if (ok) return true;
     }
     httpd_resp_set_status(req, "401 Unauthorized");
     httpd_resp_set_hdr(req, "WWW-Authenticate", "Basic realm=\"LoRa Relay\"");
@@ -347,10 +350,19 @@ static esp_err_t root_get(httpd_req_t *req)
              "<button>Save</button></form><br><span class=muted>Applies after reboot. Remotes keep their own power.</span></div>",
         c.tx_dbm);
 
+    out(req, "<h2>Page password</h2><div class=card><form method=post action=/pass autocomplete=off>");
+    hidden_token(req);
+    out(req, "current <input type=password name=cur maxlength=63 required> "
+             "new <input type=password name=new minlength=8 maxlength=63 required> "
+             "again <input type=password name=new2 minlength=8 maxlength=63 required> "
+             "<button>Change</button></form><br><span class=muted>8-63 characters (no accents). Also the "
+             "LoRa-Relay hotspot's Wi-Fi password. Your browser asks for the new one right after. "
+             "Forgotten: <code>config reset</code> on the USB console, or reflash.</span></div>");
+
     out(req, "<h2>System</h2><div class=card><form method=post action=/reboot>");
     hidden_token(req);
     out(req, "<button>Reboot</button></form><form method=post action=/reset "
-             "onsubmit=\"return confirm('Put Wi-Fi, gates and TX power back to the firmware defaults and reboot?')\">");
+             "onsubmit=\"return confirm('Put Wi-Fi, gates, TX power and the page password back to the firmware defaults and reboot?')\">");
     hidden_token(req);
     out(req, "<input type=hidden name=c value=1><button>Reset to defaults</button></form><br>"
              "<span class=muted>Reset keeps remote keys and enabled/disabled, so a revoked remote stays revoked.</span></div>");
@@ -617,6 +629,42 @@ static esp_err_t wifi_post(httpd_req_t *req)
     return back_home(req);
 }
 
+/* Change the page password: the current one again (a left-open tab can't lock the owner
+ * out), the new one twice. The browser's saved login goes stale, so "/" asks again. */
+static esp_err_t pass_post(httpd_req_t *req)
+{
+    char body[3 * 64 * 3 + 64], cur[64], np[64], np2[64], stored[64];
+    if (!post_ok(req, body, sizeof body)) return ESP_OK;
+    bool got = wu_form_get(body, "cur", cur, sizeof cur) && wu_form_get(body, "new", np, sizeof np) &&
+               wu_form_get(body, "new2", np2, sizeof np2);
+    cfg_page_pass(stored);
+    bool cur_ok = got && wu_secret_eq(cur, stored);
+    bool ok = false;
+    if (!got) {
+        flash(true, "Fill in all three password fields.");
+    } else if (!cur_ok) {
+        flash(true, "Current password is wrong: nothing changed.");
+    } else if (strcmp(np, np2) != 0) {
+        flash(true, "The two new passwords differ: nothing changed.");
+    } else if (!wu_valid_page_pass(np)) {
+        flash(true, "New password must be 8-63 characters, no accents or emoji.");
+    } else {
+        relay_cfg_t c;
+        cfg_get(&c);
+        strcpy(c.page_pass, np);
+        ok = cfg_set(&c);
+        memset(c.page_pass, 0, sizeof c.page_pass);
+        flash(!ok, ok ? "Page password changed. The hotspot uses it the next time it starts." : "Could not save.");
+        if (ok) ESP_LOGW(TAG, "page password changed");
+    }
+    memset(stored, 0, sizeof stored);
+    memset(cur, 0, sizeof cur);
+    memset(np, 0, sizeof np);
+    memset(np2, 0, sizeof np2);
+    memset(body, 0, sizeof body);
+    return back_home(req);
+}
+
 static int by_rssi_desc(const void *a, const void *b)
 {
     return ((const wifi_ap_record_t *)b)->rssi - ((const wifi_ap_record_t *)a)->rssi;
@@ -747,7 +795,7 @@ void web_start(void)
 
     httpd_handle_t srv = NULL;
     httpd_config_t hc = HTTPD_DEFAULT_CONFIG();
-    hc.max_uri_handlers = 13;
+    hc.max_uri_handlers = 14;
     hc.stack_size = 8192;
     hc.lru_purge_enable = true;
     if (httpd_start(&srv, &hc) != ESP_OK) {
@@ -765,6 +813,7 @@ void web_start(void)
         { .uri = "/gatetest", .method = HTTP_POST, .handler = gatetest_post },
         { .uri = "/wifi",     .method = HTTP_POST, .handler = wifi_post },
         { .uri = "/radio",    .method = HTTP_POST, .handler = radio_post },
+        { .uri = "/pass",     .method = HTTP_POST, .handler = pass_post },
         { .uri = "/reboot",   .method = HTTP_POST, .handler = reboot_post },
         { .uri = "/reset",    .method = HTTP_POST, .handler = reset_post },
     };
