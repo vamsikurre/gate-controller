@@ -3,6 +3,8 @@
 Cuts both shells at a straight section, inserts SPACER mm, and puts the remote's
 controls in the new section:
   lid:    2 button holes (OPEN, CLOSE) + LED window
+  lid:    the source's button hole and light hole (over the battery) filled, the two
+          diagonal lines they broke run straight through
   bottom:  floor vents sealed (pattern kept as a shallow recess, extended over the
            old pin-header slits)
   bottom: 2 pillars the tactile switches sit on, slide-switch slot in the side wall
@@ -13,7 +15,8 @@ Run:  pip install trimesh manifold3d shapely mapbox_earcut numpy pymeshlab
 Measure your real parts with calipers and edit the numbers below, then re-run.
 """
 import numpy as np, trimesh, manifold3d as mf
-from shapely.geometry import Polygon
+from shapely.geometry import LineString, Polygon
+from shapely.geometry.polygon import orient
 from shapely.ops import unary_union
 from pathlib import Path
 
@@ -78,6 +81,13 @@ BUMP_R, BUMP_OUT = 0.5, 0.55     # bump radius / how far it stands proud of the 
 GROOVE_R = 0.6                   # groove centre 0.2 mm inside the cavity -> 0.4 deep, 0.6 wall left
 CRUSH_X = (9.0,)                 # crush ribs on the lid lip, from SNAP_X: take up the ~0.2 mm side play (the lip is relieved for x < 25)
 CRUSH_W, CRUSH_OUT = 0.8, 0.22   # rib width (x) / proud of the lip: touches the wall (lip-wall gap 0.18-0.23)
+# the source lid's button hole and light hole sit over the battery: filled, and the two
+# diagonal grooves they broke cut straight through (lid frame, measured from the source)
+PLUG_SQ = (-2.93, -2.96, 1.17, 1.12)     # 3.3 sq hole (x -2.53..0.77) + top chamfer + margin
+PLUG_LED = (-0.298, -5.233, 1.7)         # d 2.0 hole, top chamfer d ~2.9: x, y, fill radius
+LINE_C = (-5.531, -2.104)              # the broken lines, x + y = c (others: -8.959, -12.386, -15.814)
+LINE_R = 0.3                             # 0.6 wide, round ends
+LINE_END = (-7.906, -9.314)            # every line's rounded end touches x = this[0], y = this[1]
 GROOVE_IN = 0.2
 LID_LIP_Y = (-11.13, 9.295)      # measured: lid lip outer faces (lid frame)
 TUB_IN_Y = (23.792, 44.628)      # measured: tub inner wall faces
@@ -120,6 +130,7 @@ NEW_ROWS = [(25.73, EVEN_X), (27.85, ODD_X), (40.57, ODD_X), (42.69, EVEN_X)]  #
 # geometry of the source (from section at CUT_X): tub floor top z=-6.7, lid
 # plate underside z=11 (sits on tub rim), lid plate top z=13, outer wall y=45.628 (measured)
 FLOOR_Z, LID_UNDER, LID_TOP, WALL_Y = -6.7, 11.0 + RAISE, 13.0 + RAISE, 45.628
+LINE_FLOOR = LID_TOP - 0.932           # source grooves are 0.93 deep
 BATT_X0, BATT_Z0 = -6.0, FLOOR_Z + STACK_H + 0.3     # 0.3: tape / B2B seating slack
 POST = (13.3, 32.2, 19.0, 36.2)                       # source's post behind the board (x0,y0,x1,y1)
 # original small side-wall opening near the antenna end (x 20.4..24.1, z -5.7..-4.0),
@@ -459,6 +470,16 @@ def build():
             sp += cube(SNAP_X + dx - CRUSH_W / 2, y0, SNAP_Z - 1.0, SNAP_X + dx + CRUSH_W / 2, y1, SNAP_Z + 1.0)
     near, far = halves_mf(to_mf(lid))
     lid_m = near + sp + far
+    # fill the two holes over the battery (plate only), then run their grooves straight through
+    top = LID_TOP - 0.004                                         # the source plate's real top face
+    lid_m += cube(PLUG_SQ[0], PLUG_SQ[1], LID_UNDER - 0.004, PLUG_SQ[2], PLUG_SQ[3], top)
+    lid_m += mf.Manifold.cylinder(top - LID_UNDER + 0.004, PLUG_LED[2], PLUG_LED[2], 48).translate(
+        [PLUG_LED[0], PLUG_LED[1], LID_UNDER - 0.004])
+    for c in LINE_C:
+        x0, y1 = LINE_END[0] + LINE_R, LINE_END[1] + LINE_R
+        g = orient(LineString([(x0, c - x0), (c - y1, y1)]).buffer(LINE_R, quad_segs=12), 1.0)
+        lid_m -= mf.Manifold.extrude(mf.CrossSection([np.asarray(g.exterior.coords)[:-1]]),
+                                     LID_TOP + 1 - LINE_FLOOR).translate([0, 0, LINE_FLOOR])
     # lip relief over the battery (lid frame): lip stays only above the battery + 0.4
     lid_m -= cube(BATT_X0 - 0.5, LID_CY - 12.0, LID_UNDER - 4.0, BATT_X0 + BATT_L + 0.5, LID_CY + 12.0,
                   BATT_Z0 + BATT_H + 0.4)
