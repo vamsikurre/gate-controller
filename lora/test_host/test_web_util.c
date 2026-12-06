@@ -50,6 +50,16 @@ static void test_validators(void)
     assert(!wu_valid_ssid("123456789012345678901234567890123"));
     assert(wu_valid_wifi_pass(""));
     assert(!wu_valid_wifi_pass("1234567"));
+    assert(wu_secret_eq("abc", "abc"));
+    assert(!wu_secret_eq("abc", "abd"));
+    assert(!wu_secret_eq("abc", "abcd"));
+    assert(!wu_valid_page_pass(""));
+    assert(!wu_valid_page_pass("1234567"));
+    assert(wu_valid_page_pass("a b:c~!12"));
+    assert(wu_valid_page_pass("123456789012345678901234567890123456789012345678901234567890123"));
+    assert(!wu_valid_page_pass("1234567890123456789012345678901234567890123456789012345678901234"));
+    assert(!wu_valid_page_pass("12345678	"));
+    assert(!wu_valid_page_pass("12345678é"));
     assert(wu_valid_wifi_pass("123456789012345678901234567890123456789012345678901234567890123"));
     assert(!wu_valid_wifi_pass("1234567890123456789012345678901234567890123456789012345678901234"));
     assert(!wu_valid_power(1) && wu_valid_power(2) && wu_valid_power(22) && !wu_valid_power(23));

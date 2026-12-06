@@ -23,7 +23,7 @@ static remote_rec_t s_rec[RELAY_MAX_REMOTES + 1];   /* index: rl_rec_index(rid);
 /* Reset clears these. Remote keys and enable flags are deliberately NOT reset: a
  * remote revoked on the page (lost) must stay revoked, even though its old key is
  * still in secrets.h. */
-static const char *const K_SETTINGS[] = { "ssid", "pass", "gip0", "gip1", "gkey0", "gkey1", "txdbm" };
+static const char *const K_SETTINGS[] = { "ssid", "pass", "gip0", "gip1", "gkey0", "gkey1", "txdbm", "ppass" };
 
 static void load_str(const char *key, char *out, size_t cap, const char *def)
 {
@@ -38,6 +38,7 @@ static void load(void)
 {
     load_str("ssid", s_cfg.wifi_ssid, sizeof s_cfg.wifi_ssid, WIFI_SSID);
     load_str("pass", s_cfg.wifi_pass, sizeof s_cfg.wifi_pass, WIFI_PASS);
+    load_str("ppass", s_cfg.page_pass, sizeof s_cfg.page_pass, RELAY_PAGE_PASS);
     char k[16];
     for (int i = 0; i < 2; i++) {
         snprintf(k, sizeof k, "gip%d", i);
@@ -108,6 +109,7 @@ static bool valid(const relay_cfg_t *c, const relay_cfg_t *cur)
     if (CHANGED(wifi_ssid) && !wu_valid_ssid(c->wifi_ssid)) return false;
     if (CHANGED(wifi_pass) && !wu_valid_wifi_pass(c->wifi_pass)) return false;
     if (CHANGED(tx_dbm) && !wu_valid_power(c->tx_dbm)) return false;
+    if (CHANGED(page_pass) && !wu_valid_page_pass(c->page_pass)) return false;
     for (int i = 0; i < 2; i++) {
         if (CHANGED(gate_ip[i]) && !wu_valid_ip(c->gate_ip[i])) return false;
         if (CHANGED(gate_key[i]) && !wu_valid_link_key(c->gate_key[i])) return false;
@@ -129,6 +131,7 @@ bool cfg_set(const relay_cfg_t *in)
     }
     nvs_set_str(s_nvs, "ssid", in->wifi_ssid);
     nvs_set_str(s_nvs, "pass", in->wifi_pass);
+    nvs_set_str(s_nvs, "ppass", in->page_pass);
     char k[16];
     for (int i = 0; i < 2; i++) {
         snprintf(k, sizeof k, "gip%d", i);
@@ -236,7 +239,9 @@ void rec_clear(int rid)
     xSemaphoreGive(s_mx);
 }
 
-const char *cfg_page_pass(void)
+void cfg_page_pass(char out[64])
 {
-    return RELAY_PAGE_PASS;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    memcpy(out, s_cfg.page_pass, 64);
+    xSemaphoreGive(s_mx);
 }

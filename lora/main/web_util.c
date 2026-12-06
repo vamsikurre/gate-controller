@@ -40,6 +40,14 @@ static int b64decode(const char *in, char *out, size_t cap)
     return (int)n;
 }
 
+bool wu_secret_eq(const char *a, const char *b)
+{
+    size_t la = strlen(a), lb = strlen(b);
+    unsigned diff = (unsigned)(la ^ lb);
+    for (size_t i = 0; i < la && i < lb; i++) diff |= (unsigned)(a[i] ^ b[i]);
+    return diff == 0;
+}
+
 bool wu_auth_ok(const char *authorization, const char *password)
 {
     if (!authorization || strncmp(authorization, "Basic ", 6) != 0) return false;
@@ -47,11 +55,7 @@ bool wu_auth_ok(const char *authorization, const char *password)
     if (b64decode(authorization + 6, dec, sizeof dec) < 0) return false;
     const char *colon = strchr(dec, ':');
     if (!colon) return false;
-    const char *given = colon + 1;
-    size_t a = strlen(given), b = strlen(password);
-    unsigned diff = (unsigned)(a ^ b);
-    for (size_t i = 0; i < a && i < b; i++) diff |= (unsigned)(given[i] ^ password[i]);
-    return diff == 0;
+    return wu_secret_eq(colon + 1, password);
 }
 
 static int hexval(char c)
@@ -165,6 +169,15 @@ bool wu_valid_wifi_pass(const char *s)
 {
     size_t n = strlen(s);
     return n == 0 || (n >= 8 && n <= 63);
+}
+
+bool wu_valid_page_pass(const char *s)
+{
+    size_t n = strlen(s);
+    if (n < 8 || n > 63) return false;
+    for (; *s; s++)
+        if (*s < 0x20 || *s > 0x7e) return false;   /* browsers disagree on non-ASCII Basic auth */
+    return true;
 }
 
 bool wu_valid_power(int dbm)

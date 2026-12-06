@@ -1,7 +1,7 @@
 /*
  * relay_config.h — relay settings and per-remote records, kept in NVS.
  * First boot (or a missing key) takes values from secrets.h; after that the
- * stored values win. cfg_reset() puts Wi-Fi, gates and TX power back to secrets.h;
+ * stored values win. cfg_reset() puts Wi-Fi, gates, TX power and the page password back to secrets.h;
  * remote keys, names, in-use and enable flags and records are kept (revocation stays revoked).
  * A removed remote is saved as an unused slot with a zero key, never erased: an erased
  * key would fall back to REMOTE_KEYS and bring slot 1 or 2 back.
@@ -20,6 +20,7 @@
 typedef struct {
     char    wifi_ssid[33], wifi_pass[64];
     char    gate_ip[2][40], gate_key[2][33];
+    char    page_pass[64];                     /* page login and hotspot key */
     uint8_t rkey[RELAY_MAX_REMOTES][LR_KEY_LEN];
     bool    renabled[RELAY_MAX_REMOTES];
     bool    ruse[RELAY_MAX_REMOTES];           /* slot holds a paired remote */
@@ -51,7 +52,7 @@ void rec_result(int rid, uint8_t result);   /* also persists the record */
 void rec_get(int rid, remote_rec_t *out);
 void rec_clear(int rid);                    /* forget a removed remote's record (persisted) */
 
-const char *cfg_page_pass(void);         /* RELAY_PAGE_PASS from secrets.h (static) */
+void cfg_page_pass(char out[64]);        /* stored page password, else RELAY_PAGE_PASS */
 
 /* relay_main.c */
 bool relay_gate_test(int gate, char *body, size_t cap);   /* GET /status; true on HTTP 200 */
