@@ -188,7 +188,7 @@ PETG or ASA, as above. *(My call.)*
 
 - U.FL (IPEX-1) to RP-SMA female bulkhead pigtail, about 10-15 cm.
 - 2.4 GHz RP-SMA antenna, 2-3 dBi, rubber-duck style, ideally hinged.
-- 4× M3 countersunk screws (about 10-12 mm), or 4 M3 heat-set inserts plus screws.
+- 4× M3 × 12 socket- or pan-head screws (the heads sit in counterbored wells on the front), plus 4 M3 heat-set inserts if `USE_INSERTS` is turned on.
 - VHB tape, or two mushroom-head suction cups.
 - Calipers on the RP-SMA bulkhead's hex and nut before printing. Until then the SMA values
   are assumed.
