@@ -106,12 +106,39 @@ blinks green on each echo. Walk to where you will use it.
 
 ## Relay
 
-Same XIAO kit and the same printed case as the remotes, **without a battery**,
+Same XIAO kit as the remotes in its own window case (below), **without a battery**,
 powered all the time through USB-C from any decent 5 V phone charger (1 A or more).
 No Hi-Link, fuse or varistor needed: the charger is the certified mains part.
 Wire its buttons, slide switch and LED exactly like a remote (see [Remote wiring](#remote-wiring),
 no battery or divider): the relay then works as a gate control by itself.
 The XIAO's charge LED may flicker with no battery fitted: harmless.
+
+**Relay case** (`hardware/relay_case/`): `relay_front.stl` + `relay_back.stl`, plus 2×
+`hardware/remote_case/button_cap.stl`. Print in PETG or ASA (PLA sags in a sunny window):
+front face down, back plate outer face down, no supports. To re-generate after measuring parts:
+`python hardware/relay_case/make_relay_case.py`, then `python hardware/relay_case/check_fit.py`
+(it must print `ALL FITS OK`). It reuses the remote case's part measurements, so a fix in
+`make_case.py` reaches both.
+
+Extra parts: a U.FL (IPEX-1) to RP-SMA female bulkhead pigtail, 10-15 cm; a 2.4 GHz RP-SMA
+antenna; 4× M3 × 12 socket- or pan-head screws; VHB tape or 2 mushroom-head suction cups
+(30-35 mm, head about 6 mm). Caliper the RP-SMA jack's hex before printing: the slot is
+sized for the LoRa SMA jack's (8.0 mm across flats). Also check the USB-C plug position
+against the board (`USB_Y` in the script comes from Seeed's drawing).
+
+Assembly:
+1. Board stack into the cradle on the back plate, USB-C down.
+2. Pigtails up to the top. Seen from the room, LoRa (SMA) is the left jack and Wi-Fi
+   (RP-SMA) the right one. Each jack's hex goes into its slot under the top wall.
+3. Tactile switches onto the two pillars (OPEN is the upper one), the LED into its rim behind
+   the window (a dab of glue), and the slide switch into its pocket in the right-hand wall.
+   F (lever down, towards USB-C) is engraved on the USB side.
+4. Fit the front. Four M3 screws go in from the front, into the back plate's bosses.
+5. Antennas on, both pointing straight up.
+
+Mount it with VHB on the glass or a frame, or hang it on two suction cups through the
+keyholes: push it onto the heads, then let it drop. To get at the board (BOOT, USB), undo
+the four front screws: the front lifts off and the back plate stays on the glass.
 
 **Relay buttons.** Same as a remote: OPEN, double-click OPEN = partial, CLOSE; the other
 button while the gate moves stops it; the slide switch picks the gate; same LED colours.
