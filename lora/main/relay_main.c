@@ -9,7 +9,9 @@
  *
  * Local id 0 (LOCAL_RID): the relay's own case buttons (relay_buttons.c) and the
  * console `req <front|back> <open|close|partial>` run gate jobs as id 0; replies to
- * id 0 are logged, recorded and shown on the relay's LED instead of transmitted.
+ * id 0 are logged and recorded instead of transmitted. The relay's LED shows every
+ * reply, local or remote, with the remote's colours (a move's result once, however
+ * many remotes wait on it), so a remote press is visible at the relay too.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,6 +51,7 @@ typedef struct {               /* radio task -> gate task */
 
 typedef struct {               /* gate task -> radio task */
     uint8_t rid, stage, result;
+    bool led;                  /* show on the relay's LED (false: same FINAL already shown) */
     uint8_t nonce[LR_NONCE_LEN];
 } reply_t;
 
@@ -134,11 +137,16 @@ static int gate_go(int gate, rl_action_t act)
 
 /* ------------------------------------------------------------------ gate tasks */
 
-static void reply(const uint8_t *nonce, uint8_t rid, lr_stage_t stage, lr_result_t res)
+static void queue_reply(const uint8_t *nonce, uint8_t rid, lr_stage_t stage, lr_result_t res, bool led)
 {
-    reply_t r = { .rid = rid, .stage = stage, .result = res };
+    reply_t r = { .rid = rid, .stage = stage, .result = res, .led = led };
     memcpy(r.nonce, nonce, LR_NONCE_LEN);
     xQueueSend(s_tx_q, &r, portMAX_DELAY);
+}
+
+static void reply(const uint8_t *nonce, uint8_t rid, lr_stage_t stage, lr_result_t res)
+{
+    queue_reply(nonce, rid, stage, res, true);
 }
 
 static void gate_task(void *arg)
@@ -187,7 +195,7 @@ static void gate_task(void *arg)
         if (done) {
             ESP_LOGI(TAG, "gate %d move over: result %d, telling %d remote(s)", gate, fin, job.n);
             for (int i = 0; i < job.n; i++) {
-                reply(job.req[i].nonce, job.req[i].rid, LR_STAGE_FINAL, fin);
+                queue_reply(job.req[i].nonce, job.req[i].rid, LR_STAGE_FINAL, fin, i == 0);
             }
             job.active = false;
         }
@@ -198,10 +206,10 @@ static void gate_task(void *arg)
 
 static void send_reply(const reply_t *r)
 {
+    if (r->led) relay_buttons_result((lr_stage_t)r->stage, (lr_result_t)r->result);
     if (r->rid == LOCAL_RID) {
         ESP_LOGI(TAG, "[local] reply %s result %d", r->stage == LR_STAGE_ACK ? "ACK" : "FINAL", r->result);
         if (r->stage == LR_STAGE_FINAL || r->result != LR_RES_MOVING) rec_result(LOCAL_RID, r->result);
-        relay_buttons_result((lr_stage_t)r->stage, (lr_result_t)r->result);
         return;
     }
     lr_msg_t m = { .type = LR_REPLY, .rid = r->rid, .stage = r->stage, .result = r->result };

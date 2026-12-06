@@ -116,6 +116,8 @@ The XIAO's charge LED may flicker with no battery fitted: harmless.
 **Relay buttons.** Same as a remote: OPEN, double-click OPEN = partial, CLOSE; the other
 button while the gate moves stops it; the slide switch picks the gate; same LED colours.
 A press joins the same queue as remote presses, so a remote and the relay never fight.
+The relay's LED also shows every remote's command: green ×1 when it is accepted, then the
+result colour once the move ends (once per move, however many remotes wait on it).
 A relay with no buttons wired works as before (the pins read "not pressed").
 
 **Hold OPEN + CLOSE for 3 s**: the relay turns on its hotspot **LoRa-Relay** (password: the
