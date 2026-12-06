@@ -49,6 +49,27 @@ USB_Y = STACK_Y0 + 1.0 + 1.6     # receptacle centre: XIAO PCB 1.0 + half the 3.
 USB_OPEN = (12.5, 7.0, 0.7)      # w (x), h (y), corner r: clears a typical overmolded USB-C plug
 UFL_KEEP = 3.0                   # free above the XIAO's U.FL plug (the Wi-Fi pigtail)
 CRADLE_CLR, RAIL_T = 0.2, 1.6
+# ---- antenna jacks on the top face: LoRa SMA at -x, Wi-Fi RP-SMA at +x ---------------------
+JACK_X = (-15.0, 15.0)
+JACK_Y = BACK_T + (D - BACK_T) / 2
+
+
+def _remote_jack_wall():
+    """Wall thickness at the remote's SMA jack (proven with the real jack's thread), measured
+    on the source shell beside the hole (the hole itself has no wall to hit)."""
+    import trimesh
+    t = trimesh.load(mc.BOTTOM)
+    loc, _, _ = t.ray.intersects_location([[100, mc.SMA_Y, mc.SMA_Z + mc.SMA_HOLE / 2 + 0.3]], [[-1.0, 0, 0]])
+    xs = sorted(loc[:, 0], reverse=True)
+    return float(xs[0] - xs[1])
+
+
+JACK_WALL = _remote_jack_wall()
+assert 1.0 <= JACK_WALL <= 3.0, JACK_WALL
+# shortcut: the top wall is simply WALL thick; if the remote's wall ever measures different, add a local boss or recess
+assert abs(JACK_WALL - WALL) < 0.05, f"remote jack wall {JACK_WALL:.2f} != WALL: thicken/thin the top wall at the jacks"
+SLOT_AF, SLOT_DEPTH = mc.SMA_NUT + 0.2, mc.SMA_HEX_T + 1.0
+JACK_BLOCK = (5.5, BACK_T + LIP_H + 0.2)   # half-width (x) round each jack, front of the back plate's lip (y)
 
 
 def cube(x0, y0, z0, x1, y1, z1):
@@ -68,6 +89,22 @@ def rbox(x0, y0, z0, x1, y1, z1, r):
     # local y (the outline's z) to world -z, so build the outline mirrored in z
     m = cs.extrude(y1 - y0).rotate([-90, 0, 0])          # x, y, z = x, t, -v
     return m.mirror([0, 0, 1]).translate([0, y0, 0])
+
+
+def jack_slot(x):
+    """Hex pocket under the top wall, open downwards, flats perpendicular to x."""
+    top_in = H - JACK_WALL
+    return (mf.CrossSection.circle(SLOT_AF / np.sqrt(3), 6).extrude(SLOT_DEPTH + 1)
+            .translate([x, JACK_Y, top_in - SLOT_DEPTH - 1]))
+
+
+def jacks(m):
+    top_in = H - JACK_WALL
+    for x in JACK_X:
+        m += cube(x - JACK_BLOCK[0], JACK_BLOCK[1], top_in - SLOT_DEPTH, x + JACK_BLOCK[0], D - FRONT_T + 0.01, H - 0.01)
+        m -= jack_slot(x)
+        m -= mc.cyl(mc.SMA_HOLE, top_in - 1, H + 1, x, JACK_Y)
+    return m
 
 
 def shell_outer():
@@ -91,6 +128,7 @@ def build_front():
         m += cube(x - BOSS / 2, SEAM_Y, z - BOSS / 2, x + BOSS / 2, D - FRONT_T + 0.01, z + BOSS / 2) ^ shell_outer()
         m -= ycyl(SCREW_D, SEAM_Y - 1, D + 1, x, z)
         m -= ycyl(WELL_D, WELL_FLOOR_Y, D + 1, x, z)
+    m = jacks(m)
     # USB-C opening in the bottom wall, run out to the shell's back edge (a closed hole would
     # leave only a 0.6 mm strip behind it)
     w, h, r = USB_OPEN

@@ -106,6 +106,34 @@ def main():
     report("U.FL keep-out vs front", overlap(ufl, front))
     report("U.FL keep-out vs back", overlap(ufl, back))
 
+    # --- Task 3: antenna jacks on the top face
+    check("antennas >= 30 mm apart", abs(rc.JACK_X[1] - rc.JACK_X[0]) >= 30.0)
+    top_in = rc.H - rc.JACK_WALL
+
+    def zcyl(d, z0, z1, x, y):
+        return mf.Manifold.cylinder(z1 - z0, d / 2, d / 2, 48).translate([x, y, z0])
+
+    def hexa(af, z0, z1, x, y):     # flats parallel to y (perpendicular to x)
+        return (mf.CrossSection.circle(af / np.sqrt(3), 6).rotate(0)
+                .extrude(z1 - z0).translate([x, y, z0]))
+
+    for name, x in zip(("LoRa", "Wi-Fi"), rc.JACK_X):
+        y = rc.JACK_Y
+        body = hexa(mc.SMA_NUT - 0.07, top_in - mc.SMA_HEX_T, top_in, x, y) + zcyl(6.35, top_in - 0.01, rc.H + 0.01, x, y)
+        report(f"{name} jack body vs front", overlap(body, front))
+        report(f"{name} jack body vs back", overlap(body, back))
+        nut = zcyl(mc.SMA_WASHER_D, rc.H, rc.H + mc.SMA_WASHERS + mc.SMA_NUT_T, x, y)
+        span = zcyl(14.0, rc.H + mc.SMA_WASHERS + mc.SMA_NUT_T, rc.H + mc.SMA_WASHERS + mc.SMA_NUT_T + 4.0, x, y)
+        report(f"{name} washers + nut on the top face", overlap(nut, front))
+        report(f"{name} spanner room", overlap(span, front))
+        slot = rc.jack_slot(x)
+        for sx, sz in rc.SCREW_XZ:
+            if sz > rc.H / 2:
+                well = rc.ycyl(rc.SCREW_D, rc.SEAM_Y - 1, rc.D + 1, sx, sz) + rc.ycyl(rc.WELL_D, rc.WELL_FLOOR_Y, rc.D + 1, sx, sz)
+                check(f"{name} hex slot clear of screw ({sx:+.0f},{sz:.0f})", gap(slot, well) >= 1.2, f"{gap(slot, well):.2f}")
+        check(f"{name} hex slot keeps the jack from turning", overlap(hexa(mc.SMA_NUT - 0.07, top_in - mc.SMA_HEX_T, top_in, x, y).rotate([0, 0, 0]), front) < 0.01
+              and overlap(hexa(mc.SMA_NUT - 0.07, top_in - mc.SMA_HEX_T, top_in, 0, 0).rotate([0, 0, 30]).translate([x, y, 0]), front) > 1.0)
+
     print("ALL FITS OK" if ok else "FIT PROBLEMS")
     return 0 if ok else 1
 
