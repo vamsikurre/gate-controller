@@ -35,6 +35,12 @@ pads). Solder the wires to the castellated pads from the top side. The battery l
 top of the board stack, its far end on the floor post. The Wio-SX1262 plugs onto the XIAO's top via the B2B
 connector, held by its double-sided tape pad.
 
+The Wio-SX1262 board also carries a small **user button** (K1, GPIO21 to GND, 10 kΩ pull-up)
+and a green LED (GPIO48), both reached through the B2B connector, not the D pads. Our
+firmware uses neither, so pressing K1 does nothing (GPIO21 is probably also the XIAO's own
+user LED, so it may glow while pressed). The battery covers K1, and our lid has no hole for it.
+It is free for a hidden button later, e.g. a recessed setup button.
+
 ```
  lid, antenna end up          side wall
  ┌───────────────┐
@@ -58,7 +64,10 @@ bumps click into grooves in the side walls); lever it off with a fingernail at t
 antenna end.
 
 Case: `hardware/remote_case/` (`remote_bottom.stl`, `remote_lid.stl`, 2× `button_cap.stl`).
-Re-generate after measuring parts: `python hardware/remote_case/make_case.py`.
+Re-generate after measuring parts: `python hardware/remote_case/make_case.py`, then
+`python hardware/remote_case/check_fit.py`. The source lid's button hole and light hole sit
+over the battery, so the lid has them filled and its diagonal lines run straight through.
+`hardware/official_case/` and `hardware/case2/` are reference only: don't print or edit them.
 
 ## Keys and secrets
 
@@ -109,8 +118,8 @@ button while the gate moves stops it; the slide switch picks the gate; same LED 
 A press joins the same queue as remote presses, so a remote and the relay never fight.
 A relay with no buttons wired works as before (the pins read "not pressed").
 
-**Hold OPEN + CLOSE for 3 s**: the relay turns on its hotspot **LoRa-Relay** (password
-`RELAY_PAGE_PASS`) for 10 minutes, LED steady cyan. Join it and open
+**Hold OPEN + CLOSE for 3 s**: the relay turns on its hotspot **LoRa-Relay** (password: the
+page password) for 10 minutes, LED steady cyan. Join it and open
 `http://192.168.4.1/`, e.g. to pick a new Wi-Fi. Hold both again to turn it off early.
 Holding both buttons never moves a gate.
 
