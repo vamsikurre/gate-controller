@@ -134,6 +134,45 @@ def main():
         check(f"{name} hex slot keeps the jack from turning", overlap(hexa(mc.SMA_NUT - 0.07, top_in - mc.SMA_HEX_T, top_in, x, y).rotate([0, 0, 0]), front) < 0.01
               and overlap(hexa(mc.SMA_NUT - 0.07, top_in - mc.SMA_HEX_T, top_in, 0, 0).rotate([0, 0, 30]).translate([x, y, 0]), front) > 1.0)
 
+    # --- Task 4: buttons, LED, slide switch (same parts and clearances as the remote)
+    t_front = trimesh.load(HERE / "relay_front.stl")
+    face_in = rc.D - rc.CTRL_T
+    capm = trimesh.load(HERE.parent / "remote_case" / "button_cap.stl")
+    cap = mf.Manifold(mf.Mesh(vert_properties=np.asarray(capm.vertices, np.float32),
+                              tri_verts=np.asarray(capm.faces, np.uint32))).rotate([-90, 0, 0])   # stem along +y
+    cap = cap.translate([0, -cap.bounding_box()[1], 0])                                         # flange face at y = 0
+    for name, z in zip(("CLOSE", "OPEN"), rc.BTN_Z):
+        loc, _, _ = t_front.ray.intersects_location([[mc.CAP_HOLE / 2 + 0.6, 50, z]], [[0, -1.0, 0]])
+        ys = sorted(loc[:, 1], reverse=True)
+        check(f"{name}: front wall at the cap is {rc.CTRL_T} thick", len(ys) >= 2 and abs(ys[0] - ys[1] - rc.CTRL_T) < 0.01,
+              str(np.round(ys[:2], 3)))
+        seated = cap.translate([0, face_in - mc.CAP_FLANGE_T, z])
+        check(f"{name}: cap sticks out {mc.CAP_PROUD}", abs(seated.bounding_box()[4] - rc.D - mc.CAP_PROUD) < 0.05,
+              f"{seated.bounding_box()[4] - rc.D:.2f}")
+        c = seated.translate([0, -0.3, 0])                                   # 0.3 back: measures the sides
+        report(f"{name}: cap in its hole (side clearance)", overlap(front, c), gap(front, c), 0.15)
+        sw_top = face_in - mc.CAP_FLANGE_T - 0.2                             # actuator top under the cap
+        tact = box(-3, sw_top - mc.SWITCH_H + 0.05, z - 3, 3, sw_top, z + 3)  # resting on the pillar
+        report(f"{name}: 6x6x5 switch on its pillar vs back", overlap(back, tact))
+        check(f"{name}: switch sits on the pillar", gap(back, tact) < 0.1, f"{gap(back, tact):.2f}")
+        report(f"{name}: switch vs front", overlap(front, tact), gap(front, tact), 0.1)
+        check(f"{name}: 0.2 free travel before the click", abs(gap(tact, seated) - 0.2) < 0.01, f"{gap(tact, seated):.3f}")
+    led = box(-2.5, face_in - 1.6 - 0.3, rc.LED_Z - 2.5, 2.5, face_in - 0.3, rc.LED_Z + 2.5)   # 0.3 back: measures the rim
+    report("5050 LED in its rim (sides)", overlap(front, led), gap(front, led), 0.1)
+    report("5050 LED vs back", overlap(back, led), gap(back, led), 0.3)
+    # SS-12D00 on the +x wall: remote x (along the wall) -> z, remote y (outwards) -> x, remote z -> y
+    xi, sz, sy = rc.SW_X_IN, rc.SW_Z, rc.SW_Y
+    body = box(xi - mc.SW_BODY_D, sy - mc.SW_BODY_H / 2, sz - mc.SW_BODY_L / 2, xi - 0.3, sy + mc.SW_BODY_H / 2, sz + mc.SW_BODY_L / 2)
+    report("SS-12D00 body in its pocket", overlap(front, body), gap(front, body), 0.1)
+    check("SS-12D00 pocket locates the body (0.3 shift hits a pocket wall)",
+          all(overlap(front, body.translate(v)) > 0 for v in ([0, 0, 0.3], [0, 0, -0.3], [0, 0.3, 0], [0, -0.3, 0])))
+    for pos in (-1, 1):
+        lever = box(xi - 0.01, sy - 0.75, sz + pos * 1.0 - 0.75, xi + 3.0, sy + 0.75, sz + pos * 1.0 + 0.75)
+        report(f"slide lever (position {pos:+d}) through slot", overlap(front, lever), gap(front, lever), 0.1)
+    check("slide lever ~2.2 proud of the wall at the slot (as on the remote)", 3.17 - rc.SW_FACE_T >= 2.1, "")
+    path = box(xi - mc.SW_BODY_D - 10, sy - mc.SW_BODY_H / 2, sz - mc.SW_BODY_L / 2, xi - 0.3, sy + mc.SW_BODY_H / 2, sz + mc.SW_BODY_L / 2)
+    report("SS-12D00 slides into its pocket (path from the cavity)", overlap(front, path) + overlap(back, path), gap(front, path), 0.1)
+
     print("ALL FITS OK" if ok else "FIT PROBLEMS")
     return 0 if ok else 1
 

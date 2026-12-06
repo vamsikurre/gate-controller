@@ -70,6 +70,17 @@ assert 1.0 <= JACK_WALL <= 3.0, JACK_WALL
 assert abs(JACK_WALL - WALL) < 0.05, f"remote jack wall {JACK_WALL:.2f} != WALL: thicken/thin the top wall at the jacks"
 SLOT_AF, SLOT_DEPTH = mc.SMA_NUT + 0.2, mc.SMA_HEX_T + 1.0
 JACK_BLOCK = (5.5, BACK_T + LIP_H + 0.2)   # half-width (x) round each jack, front of the back plate's lip (y)
+# ---- controls: buttons + LED on the front (x = 0), F/B switch on the +x wall ---------------
+CTRL_Z = (STACK_Z0 + mc.STACK_L + 3.0, STACK_Z0 + mc.STACK_L + 33.0)   # front wall thinned to CTRL_T here
+CTRL_HALF_W = 12.0
+BTN_Z = (CTRL_Z[0] + 6.0, CTRL_Z[0] + 18.0)       # (CLOSE, OPEN): OPEN is the upper one
+LED_Z = BTN_Z[1] + 8.0
+PILLAR_TOP_Y = (D - CTRL_T) - mc.CAP_FLANGE_T - mc.SWITCH_H - 0.2   # the remote's rule
+SW_Z = BTN_Z[1]                  # slide switch at OPEN's height; F = lever down (towards USB-C)
+SW_Y = BACK_T + 9.0              # switch centre in depth: clear of the back plate's lip (y < 7)
+SW_X_IN = W / 2 - WALL           # inner face of the +x wall
+SW_FACE_T = 1.0                  # wall left at the slot (the remote's source wall): lever ~2.2 proud
+DOOR_DX = mc.CAP_HOLE / 2 + 1.0 + (mc.DOOR_W + 0.9)   # door symbol centre, left of each button
 
 
 def cube(x0, y0, z0, x1, y1, z1):
@@ -107,6 +118,55 @@ def jacks(m):
     return m
 
 
+def controls_front(m):
+    """Thinned band, cap holes, LED window + rim, slide-switch pocket, slot and recess."""
+    face_in = D - CTRL_T
+    m -= cube(-CTRL_HALF_W, D - FRONT_T - 1, CTRL_Z[0], CTRL_HALF_W, face_in, CTRL_Z[1])
+    for z in BTN_Z:
+        m -= ycyl(mc.CAP_HOLE, face_in - 3, D + 1, 0, z)
+    o, i = mc.LED_POCKET / 2 + mc.LED_RIM_T, mc.LED_POCKET / 2
+    m += cube(-o, face_in - mc.LED_RIM_H, LED_Z - o, o, face_in + 0.01, LED_Z + o)
+    m -= cube(-i, face_in - mc.LED_RIM_H - 0.1, LED_Z - i, i, face_in, LED_Z + i)
+    m -= ycyl(mc.LED_HOLE, face_in - 3, D + 1, 0, LED_Z)
+    # SS-12D00: pocket against the +x wall, open towards the cavity (pins); slot through the wall
+    pl, ph = mc.SW_BODY_L / 2 + mc.SW_CLEAR, mc.SW_BODY_H / 2 + mc.SW_CLEAR
+    m += cube(SW_X_IN - mc.SW_BODY_D, SW_Y - ph - mc.SW_WALL, SW_Z - pl - mc.SW_WALL,
+              SW_X_IN + 0.01, SW_Y + ph + mc.SW_WALL, SW_Z + pl + mc.SW_WALL)
+    m -= cube(SW_X_IN - mc.SW_BODY_D - 1, SW_Y - ph, SW_Z - pl, SW_X_IN, SW_Y + ph, SW_Z + pl)
+    m -= cube(SW_X_IN - 2, SW_Y - mc.SLOT_H / 2, SW_Z - mc.SLOT_L / 2, W / 2 + 1, SW_Y + mc.SLOT_H / 2, SW_Z + mc.SLOT_L / 2)
+    r = mc.SW_RECESS
+    m -= cube(SW_X_IN + SW_FACE_T, SW_Y - mc.SLOT_H / 2 - r, SW_Z - mc.SLOT_L / 2 - r,
+              W / 2 + 1, SW_Y + mc.SLOT_H / 2 + r, SW_Z + mc.SLOT_L / 2 + r)
+    return m
+
+
+def controls_back(m):
+    """Pillars the 6x6 tactile switches sit on, with the remote's locating rim and leg notches."""
+    for z in BTN_Z:
+        m += cube(-mc.PILLAR / 2, BACK_T - 0.01, z - mc.PILLAR / 2, mc.PILLAR / 2, PILLAR_TOP_Y + mc.TACT_RIM, z + mc.PILLAR / 2)
+        p = mc.TACT_POCKET / 2
+        m -= cube(-p, PILLAR_TOP_Y, z - p, p, PILLAR_TOP_Y + 1, z + p)
+        for lz in (-2.25, 2.25):
+            m -= cube(-mc.PILLAR, PILLAR_TOP_Y, z + lz - mc.TACT_LEG_W / 2, mc.PILLAR, PILLAR_TOP_Y + 1, z + lz + mc.TACT_LEG_W / 2)
+    return m
+
+
+def marks(m):
+    """Door symbols beside the buttons (front), F / B beside the slide switch (+x wall).
+    Returns (m, {mark: removed volume})."""
+    vol = {}
+    for key, z, opening in (("close", BTN_Z[0], False), ("open", BTN_Z[1], True)):
+        m, vol[key] = mc.engrave(m, mc.door_symbol(opening), lambda u, v, z=z: (-DOOR_DX + u, z + v), 1, mc.MARK_LID_D)
+    # mc.engrave cuts the +y face: turn +x to +y (rotate +90 about z: x' = -y, y' = x), cut, turn back.
+    # Seen from outside the +x wall the reader's right is +y. As on the remote: both letters beside
+    # the slot (towards the front), F on the USB-C side (lever down), B on the other.
+    m = m.rotate([0, 0, 90])
+    ly = SW_Y + mc.SW_MARK_Z
+    for ch, dz in (("F", -mc.SW_MARK_DX), ("B", mc.SW_MARK_DX)):
+        m, vol[ch] = mc.engrave(m, mc.letter(ch, mc.SW_MARK_H), lambda u, v, dz=dz: (-(ly + u), SW_Z + dz + v), 1, mc.MARK_WALL_D)
+    return m.rotate([0, 0, -90]), vol
+
+
 def shell_outer():
     body = rbox(-W / 2, BACK_T, 0, W / 2, D - EDGE_CH, H, CORNER_R)
     face = rbox(-W / 2 + EDGE_CH, D - 0.01, EDGE_CH, W / 2 - EDGE_CH, D, H - EDGE_CH, CORNER_R - EDGE_CH)
@@ -129,6 +189,7 @@ def build_front():
         m -= ycyl(SCREW_D, SEAM_Y - 1, D + 1, x, z)
         m -= ycyl(WELL_D, WELL_FLOOR_Y, D + 1, x, z)
     m = jacks(m)
+    m = controls_front(m)
     # USB-C opening in the bottom wall, run out to the shell's back edge (a closed hole would
     # leave only a 0.6 mm strip behind it)
     w, h, r = USB_OPEN
@@ -150,6 +211,7 @@ def build_back():
     for x0 in (s[0] - CRADLE_CLR - RAIL_T, s[3] + CRADLE_CLR):
         m += cube(x0, BACK_T - 0.01, s[2], x0 + RAIL_T, rail_y, s[5])
     m += cube(s[0] - CRADLE_CLR - RAIL_T, BACK_T - 0.01, s[5] + 0.3, s[3] + CRADLE_CLR + RAIL_T, s[1] + 3.0, s[5] + 1.9)
+    m = controls_back(m)
     inside = lip_outline(BACK_T - 0.01, SEAM_Y - 0.1)     # bosses stay LIP_CLR off the shell walls
     for x, z in SCREW_XZ:
         m += cube(x - BOSS / 2, BACK_T - 0.01, z - BOSS / 2, x + BOSS / 2, SEAM_Y - 0.1, z + BOSS / 2) ^ inside
@@ -167,7 +229,14 @@ def export(m, name):
 
 
 def main():
-    front, back = build_front(), build_back()
+    front, vol = marks(build_front())
+    back = build_back()
+    # self-check: every mark cut its full outline at its depth (none lost off an edge or into a hole)
+    for k, polys, d in (("close", mc.door_symbol(False), mc.MARK_LID_D), ("open", mc.door_symbol(True), mc.MARK_LID_D),
+                        ("F", mc.letter("F", mc.SW_MARK_H), mc.MARK_WALL_D), ("B", mc.letter("B", mc.SW_MARK_H), mc.MARK_WALL_D)):
+        want = mf.CrossSection(polys, mf.FillRule.EvenOdd).area() * d
+        assert abs(vol[k] - want) < 0.02 * want, (k, vol[k], want)
+    assert abs(PILLAR_TOP_Y + mc.CAP_FLANGE_T + mc.SWITCH_H + 0.2 - (D - CTRL_T)) < 1e-9
     # self-checks: the screw thread is all in the back boss and plate, the column under the head is 5
     assert abs(SEAM_Y - BACK_T - SCREW_BITE) < 1e-9 and WELL_FLOOR_Y - SCREW_L >= 1.0
     assert front.volume() > 0 and back.volume() > 0 and (front ^ back).volume() < 0.01
