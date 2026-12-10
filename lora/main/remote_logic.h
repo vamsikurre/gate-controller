@@ -67,3 +67,7 @@ uint32_t rm_both_window_ms(bool open_btn, uint32_t dclick_ms);
 
 /* The gate command for a press: CLOSE button = CLOSE, OPEN twice or more = PARTIAL, else OPEN. */
 lr_cmd_t rm_cmd_for(bool open_btn, int presses);
+
+typedef enum { RM_PATH_NONE, RM_PATH_LORA, RM_PATH_UDP } rm_path_t;
+/* First valid NONCE picks the path: true if `from` is (now) the chosen path, false if the other one won. */
+bool rm_path_take(rm_path_t *chosen, rm_path_t from);

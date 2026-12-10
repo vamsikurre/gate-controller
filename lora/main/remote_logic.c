@@ -86,3 +86,9 @@ lr_cmd_t rm_cmd_for(bool open_btn, int presses)
 {
     return !open_btn ? LR_CMD_CLOSE : presses >= 2 ? LR_CMD_PARTIAL : LR_CMD_OPEN;
 }
+
+bool rm_path_take(rm_path_t *chosen, rm_path_t from)
+{
+    if (*chosen == RM_PATH_NONE) *chosen = from;
+    return *chosen == from;
+}

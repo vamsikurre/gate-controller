@@ -136,8 +136,17 @@ static void test_both_pressed(void)
     blink_is(RM_NOT_SET_UP, LED_PURPLE, 2, 600, 300);
 }
 
+static void test_path_take_first_wins(void)
+{
+    rm_path_t c = RM_PATH_NONE;
+    assert(rm_path_take(&c, RM_PATH_UDP) && c == RM_PATH_UDP);
+    assert(!rm_path_take(&c, RM_PATH_LORA) && c == RM_PATH_UDP);
+    assert(rm_path_take(&c, RM_PATH_UDP));
+}
+
 int main(void)
 {
+    test_path_take_first_wins();
     test_led_table();
     test_batt_unknown_is_ok();
     test_batt_thresholds();

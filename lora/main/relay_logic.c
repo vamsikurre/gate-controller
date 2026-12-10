@@ -6,15 +6,19 @@ void rl_nonce_issue(rl_nonce_slot_t *s, const uint8_t fresh[LR_NONCE_LEN], uint6
 {
     memcpy(s->nonce, fresh, LR_NONCE_LEN);
     s->issued_ms = now_ms;
+    s->first_ms = now_ms;
+    memset(s->chal, 0, LR_NONCE_LEN);
     s->live = true;
 }
 
 rl_check_t rl_nonce_check(rl_nonce_slot_t *s, const uint8_t nonce[LR_NONCE_LEN], uint64_t now_ms)
 {
     if (s->live && memcmp(s->nonce, nonce, LR_NONCE_LEN) == 0 &&
-        now_ms >= s->issued_ms && now_ms - s->issued_ms < RL_NONCE_TTL_MS) {
+        now_ms >= s->issued_ms && now_ms - s->issued_ms < RL_NONCE_TTL_MS &&
+        now_ms - s->first_ms < RL_NONCE_CAP_MS) {
         s->live = false;
         memcpy(s->used, nonce, LR_NONCE_LEN);
+        memcpy(s->used_chal, s->chal, LR_NONCE_LEN);
         s->has_used = true;
         return RL_FRESH;
     }
@@ -22,6 +26,30 @@ rl_check_t rl_nonce_check(rl_nonce_slot_t *s, const uint8_t nonce[LR_NONCE_LEN],
         return RL_DUPLICATE;
     }
     return RL_REJECT;
+}
+
+rl_hello_t rl_nonce_hello(rl_nonce_slot_t *s, const uint8_t chal[LR_NONCE_LEN], const uint8_t fresh[LR_NONCE_LEN],
+                          uint64_t now_ms, uint8_t out[LR_NONCE_LEN])
+{
+    if (s->live && memcmp(s->chal, chal, LR_NONCE_LEN) == 0 &&
+        now_ms >= s->first_ms && now_ms - s->first_ms < RL_NONCE_CAP_MS) {
+        s->issued_ms = now_ms;
+        memcpy(out, s->nonce, LR_NONCE_LEN);
+        return RL_HELLO_REPEAT;
+    }
+    /* has_used: a zeroed slot must not read a zero challenge as already used */
+    if (s->has_used && memcmp(s->used_chal, chal, LR_NONCE_LEN) == 0) {
+        return RL_HELLO_IGNORE;
+    }
+    rl_nonce_issue(s, fresh, now_ms);
+    memcpy(s->chal, chal, LR_NONCE_LEN);
+    memcpy(out, fresh, LR_NONCE_LEN);
+    return RL_HELLO_NEW;
+}
+
+void rl_path_note(rl_path_t *rec, rl_check_t chk, const rl_path_t *from)
+{
+    if (chk == RL_FRESH) *rec = *from;
 }
 
 static int lookup(const char *v, const char *const *names, int count)

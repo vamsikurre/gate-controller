@@ -11,6 +11,8 @@
 /* ---- one-time codes (one outstanding per remote, RAM only) ---- */
 /* Covers HELLO -> NONCE -> up to 3 CMD tries of ACK_WAIT_MS (2.5 s) each. */
 #define RL_NONCE_TTL_MS 10000
+/* Repeat HELLOs may restart the TTL, but never past this from the first issue. */
+#define RL_NONCE_CAP_MS 20000
 
 typedef struct {
     uint8_t  nonce[LR_NONCE_LEN];   /* outstanding nonce            */
@@ -18,6 +20,9 @@ typedef struct {
     bool     live;
     uint8_t  used[LR_NONCE_LEN];    /* last nonce a command consumed */
     bool     has_used;
+    uint8_t  chal[LR_NONCE_LEN];    /* HELLO challenge that got the live nonce (zero for local issue) */
+    uint64_t first_ms;             /* when this nonce was first issued (cap anchor) */
+    uint8_t  used_chal[LR_NONCE_LEN]; /* challenge of the HELLO whose nonce a CMD consumed */
 } rl_nonce_slot_t;
 
 typedef enum { RL_FRESH, RL_DUPLICATE, RL_REJECT } rl_check_t;
@@ -29,6 +34,17 @@ void rl_nonce_issue(rl_nonce_slot_t *s, const uint8_t fresh[LR_NONCE_LEN], uint6
  * DUPLICATE: the nonce the last command consumed (a retry: resend the reply).
  * REJECT: anything else. */
 rl_check_t rl_nonce_check(rl_nonce_slot_t *s, const uint8_t nonce[LR_NONCE_LEN], uint64_t now_ms);
+
+typedef enum { RL_HELLO_NEW, RL_HELLO_REPEAT, RL_HELLO_IGNORE } rl_hello_t;
+/* Same chal as the live, unused nonce and under the cap: copy that nonce to out, restart its TTL -> REPEAT.
+ * Same chal as the nonce a CMD already used -> IGNORE (out untouched).
+ * Otherwise issue `fresh` (voids the old one), out = fresh -> NEW. */
+rl_hello_t rl_nonce_hello(rl_nonce_slot_t *s, const uint8_t chal[LR_NONCE_LEN], const uint8_t fresh[LR_NONCE_LEN],
+                          uint64_t now_ms, uint8_t out[LR_NONCE_LEN]);
+
+typedef struct { uint8_t udp; uint32_t ip; uint16_t port; } rl_path_t;   /* udp 0 = LoRa; ip/port network order */
+/* Record `from` as the remote's reply path only for a fresh CMD. */
+void rl_path_note(rl_path_t *rec, rl_check_t chk, const rl_path_t *from);
 
 /* ---- gate /status line ---- */
 typedef enum { GS_POS_UNKNOWN, GS_POS_OPEN, GS_POS_CLOSED, GS_POS_PARTIAL } gs_pos_t;
