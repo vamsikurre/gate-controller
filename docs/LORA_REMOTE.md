@@ -3,6 +3,8 @@
 Handheld remotes (up to 16, one per family member) talk LoRa (866 MHz) to one relay near the gates. The relay
 drives the gates over the house Wi-Fi through each gate's `/go` and `/status`
 (see `DIAGNOSTIC_AP.md`). Design: `docs/superpowers/specs/2026-11-19-lora-remote-design.md`.
+Where LoRa does not reach (e.g. other floors), a remote can fall back to the building Wi-Fi:
+[Wi-Fi fallback](#wi-fi-fallback-for-remotes).
 
 All boards are **XIAO ESP32S3 + Wio-SX1262 kits**. Same firmware
 (`lora/`), built in two roles: `relay` and `remote`. Every remote runs the same image;
@@ -13,7 +15,8 @@ which remote it is (number and key) is set by pairing it from the relay page.
 ## Remote wiring
 
 Never power a board without the 860–930 MHz antenna plugged into the Wio-SX1262's U.FL
-socket (the 2.4 GHz one goes on the XIAO's own U.FL: relay only, remotes don't use Wi-Fi).
+socket (the 2.4 GHz one goes on the XIAO's own U.FL: relay only, remotes use the board's own
+Wi-Fi antenna, see [Wi-Fi fallback](#wi-fi-fallback-for-remotes)).
 
 | XIAO pad | GPIO | Connect to |
 |---|---|---|
@@ -180,7 +183,8 @@ runs a hotspot **LoRa-Relay** (same password): join it and open `http://192.168.
   `RELAY_PAGE_PASS`: that, or a reflash, is the way back from a forgotten password.
 
 - **Remotes**: a table with one row per remote: enabled, battery (% and volts; LOW below
-  3.5 V), last used (time, gate, command, result), signal (RSSI / SNR) and firmware. The %
+  3.5 V), last used (time, gate, command, result), signal (RSSI / SNR, or "Wi-Fi from a.b.c.d" when
+  the last press came over Wi-Fi) and firmware. The %
   is a rough LiPo estimate (0 % = 3.3 V cutoff, 100 % = 4.2 V). Below it, a card per
   remote holds its buttons. A sleeping remote can't be pinged: these
   are from its last press.
@@ -196,7 +200,10 @@ runs a hotspot **LoRa-Relay** (same password): join it and open `http://192.168.
 - **Firmware**: the header shows the relay's build (`git describe`, e.g. `64da11a`, with
   `-dirty` if built from uncommitted changes); the remotes table shows the commit the
   remote reported on its last press and whether it matches the relay. Remotes and
-  relay must run matching firmware when the radio messages change.
+  relay must run matching firmware when the radio messages change. The Wi-Fi fallback
+  did that (HELLO is now 26 bytes, REPLY 25): update the relay and **all** remotes
+  together; an old remote is ignored by a new relay and the other way round.
+- **Wi-Fi networks for remotes**: see [Wi-Fi fallback](#wi-fi-fallback-for-remotes).
 - **Gates**: IP and link key per gate, **Test** calls the gate's `/status`. Changing
   an IP needs the link key typed again (the old key is never sent to a new address).
 - **Remote settings** (per remote): TX power and double-click window. Saved on the
@@ -215,6 +222,46 @@ runs a hotspot **LoRa-Relay** (same password): join it and open `http://192.168.
 Settings saved on the page win over `secrets.h`; editing `secrets.h` only changes
 a relay that has never saved that setting (or after Reset). USB console:
 `config reset` does the same as the button.
+
+## Wi-Fi fallback for remotes
+
+On every press a remote tries LoRa and the building Wi-Fi at the same time. The first
+path the relay answers on carries the press and the other is switched off, so near the
+gates nothing changes (LoRa wins) and on a far floor Wi-Fi does the job. A remote with
+no network list never uses Wi-Fi.
+
+**Relay page, card "Wi-Fi networks for remotes"**: up to 8 entries of SSID + password.
+Adding an SSID that is already listed replaces it (an empty password on a replace keeps
+the stored one). A password is empty for an open network, else 8-63 characters.
+Passwords are never shown back. The card shows the list version and the relay's IP.
+
+- Every change bumps the list version. A remote gets the new list (encrypted, over the
+  path its press used) right after the relay answers its *next* press. That press can
+  keep the result LED waiting up to about 8 s, once.
+- The remote's log then says "network list vN saved (K networks)"; the relay's card for
+  that remote says "list vN applied" after the press following.
+- Re-pairing a remote erases its stored list; it gets it again on its next press.
+
+**Relay IP**: the relay listens on UDP port 47100. Give it a **DHCP reservation** on the
+garage router: remotes store its IP. If the IP does change, the list version bumps, but
+a remote only learns the new IP on a press that reaches the relay, e.g. over LoRa.
+
+**Per-floor check**: for each floor you want on the list, join that floor's Wi-Fi with a
+laptop or phone (e.g. Pydroid) and run, with the pairing code of any remote (the
+`<number>-<32 hex>` from that remote's pairing screen on the relay page):
+
+```
+python -I lora/tools/udp_check.py <relay-ip> <pairing code>
+```
+
+It prints `OK: NONCE in <ms> ms from <ip>` or `NO ANSWER` (exit code 1). It never sends
+a command, so it cannot move a gate. A floor that prints `NO ANSWER` stays off the list.
+`--selftest` runs without a network. Then press a remote on each floor: its card should
+show "Wi-Fi from <ip>"; from the cellar and the street it shows LoRa RSSI/SNR as before.
+Where two listed networks are heard, the remote's log shows which (the stronger) it joined.
+
+**Lost remote**: disable it on the relay page **and** change the Wi-Fi passwords on the
+list (and in the router): a remote stores them unencrypted in its flash.
 
 ## Pairing a remote
 
