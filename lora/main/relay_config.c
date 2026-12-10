@@ -184,8 +184,8 @@ void cfg_nets_get(rn_list_t *out)
 static bool nets_save(rn_list_t *l)
 {
     l->ver = l->ver == 0 ? (uint8_t)(1 + esp_random() % 255) : l->ver >= 255 ? 1 : l->ver + 1;
-    nvs_set_blob(s_nvs, "nets", l, sizeof *l);
-    esp_err_t e = nvs_commit(s_nvs);
+    esp_err_t e = nvs_set_blob(s_nvs, "nets", l, sizeof *l);
+    if (e == ESP_OK) e = nvs_commit(s_nvs);
     if (e == ESP_OK) s_nets = *l;
     else ESP_LOGE(TAG, "nets save failed: %s", esp_err_to_name(e));
     return e == ESP_OK;
@@ -233,7 +233,7 @@ static void stamp(remote_rec_t *r)
     r->last_uptime_s = esp_timer_get_time() / 1000000;
 }
 
-void rec_hello(int rid, uint16_t batt_mv, uint8_t sver, uint8_t nver, const uint8_t fw[4], float rssi, float snr, uint32_t via_ip)
+void rec_hello(int rid, uint16_t batt_mv, uint8_t sver, uint8_t nver, const uint8_t fw[4])
 {
     int i = rl_rec_index(rid);
     if (i < 0 || rid == LOCAL_RID) return;
@@ -243,11 +243,19 @@ void rec_hello(int rid, uint16_t batt_mv, uint8_t sver, uint8_t nver, const uint
     r->batt_mv = batt_mv;
     r->sver = sver;
     r->nver = nver;
-    r->via_ip = via_ip;
     memcpy(r->fw, fw, sizeof r->fw);
-    r->rssi = (int16_t)rssi;
-    r->snr = (int8_t)snr;
     r->result = 0;
+    xSemaphoreGive(s_mx);
+}
+
+void rec_via(int rid, uint32_t via_ip, float rssi, float snr)
+{
+    int i = rl_rec_index(rid);
+    if (i < 0) return;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    s_rec[i].via_ip = via_ip;
+    s_rec[i].rssi = (int16_t)rssi;
+    s_rec[i].snr = (int8_t)snr;
     xSemaphoreGive(s_mx);
 }
 

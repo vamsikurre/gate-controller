@@ -210,8 +210,8 @@ static void test_hello_repeat_same_nonce(void)
     rl_nonce_slot_t s = {0};
     uint8_t ch[8], f1[8], f2[8], out[8];
     nonce_of(ch, 1); nonce_of(f1, 2); nonce_of(f2, 3);
-    assert(rl_nonce_hello(&s, ch, f1, 0, out) == RL_HELLO_NEW && memcmp(out, f1, 8) == 0);
-    assert(rl_nonce_hello(&s, ch, f2, 6000, out) == RL_HELLO_REPEAT && memcmp(out, f1, 8) == 0);
+    assert(rl_nonce_hello(&s, ch, f1, 0, out, false) == RL_HELLO_NEW && memcmp(out, f1, 8) == 0);
+    assert(rl_nonce_hello(&s, ch, f2, 6000, out, false) == RL_HELLO_REPEAT && memcmp(out, f1, 8) == 0);
     assert(rl_nonce_check(&s, f1, 15000) == RL_FRESH);          /* TTL restarted at 6000 */
 }
 
@@ -220,11 +220,11 @@ static void test_hello_repeat_cap(void)
     rl_nonce_slot_t s = {0};
     uint8_t ch[8], f1[8], f2[8], out[8];
     nonce_of(ch, 1); nonce_of(f1, 2); nonce_of(f2, 3);
-    rl_nonce_hello(&s, ch, f1, 0, out);
-    rl_nonce_hello(&s, ch, f2, 9000, out);
-    rl_nonce_hello(&s, ch, f2, 18000, out);
+    rl_nonce_hello(&s, ch, f1, 0, out, false);
+    rl_nonce_hello(&s, ch, f2, 9000, out, false);
+    rl_nonce_hello(&s, ch, f2, 18000, out, false);
     assert(rl_nonce_check(&s, f1, 20000) == RL_REJECT);         /* 20 s cap from the first issue */
-    assert(rl_nonce_hello(&s, ch, f2, 21000, out) == RL_HELLO_NEW && memcmp(out, f2, 8) == 0);
+    assert(rl_nonce_hello(&s, ch, f2, 21000, out, false) == RL_HELLO_NEW && memcmp(out, f2, 8) == 0);
 }
 
 static void test_hello_after_use_ignored(void)
@@ -232,10 +232,10 @@ static void test_hello_after_use_ignored(void)
     rl_nonce_slot_t s = {0};
     uint8_t ch[8], f1[8], f2[8], out[8];
     nonce_of(ch, 1); nonce_of(f1, 2); nonce_of(f2, 3);
-    rl_nonce_hello(&s, ch, f1, 0, out);
+    rl_nonce_hello(&s, ch, f1, 0, out, false);
     assert(rl_nonce_check(&s, f1, 500) == RL_FRESH);
     nonce_of(out, 0x77);
-    assert(rl_nonce_hello(&s, ch, f2, 900, out) == RL_HELLO_IGNORE && out[0] == 0x77);
+    assert(rl_nonce_hello(&s, ch, f2, 900, out, false) == RL_HELLO_IGNORE && out[0] == 0x77);
     assert(rl_nonce_check(&s, f1, 950) == RL_DUPLICATE);        /* used nonce still answers retries */
 }
 
@@ -244,9 +244,55 @@ static void test_hello_other_chal_new(void)
     rl_nonce_slot_t s = {0};
     uint8_t c1[8], c2[8], f1[8], f2[8], out[8];
     nonce_of(c1, 1); nonce_of(c2, 9); nonce_of(f1, 2); nonce_of(f2, 3);
-    rl_nonce_hello(&s, c1, f1, 0, out);
-    assert(rl_nonce_hello(&s, c2, f2, 100, out) == RL_HELLO_NEW);
+    rl_nonce_hello(&s, c1, f1, 0, out, false);
+    assert(rl_nonce_hello(&s, c2, f2, 100, out, false) == RL_HELLO_NEW);
     assert(rl_nonce_check(&s, f1, 200) == RL_REJECT);
+}
+
+static void test_hello_udp_cannot_void_lora_nonce(void)
+{
+    rl_nonce_slot_t s = {0};
+    uint8_t c1[8], c2[8], f1[8], f2[8], out[8];
+    nonce_of(c1, 1); nonce_of(c2, 9); nonce_of(f1, 2); nonce_of(f2, 3);
+    rl_nonce_hello(&s, c1, f1, 0, out, false);
+    assert(rl_nonce_hello(&s, c2, f2, 1000, out, true) == RL_HELLO_IGNORE);
+    assert(rl_nonce_check(&s, f1, 1100) == RL_FRESH);
+}
+
+static void test_hello_udp_after_ttl_new(void)
+{
+    rl_nonce_slot_t s = {0};
+    uint8_t c1[8], c2[8], f1[8], f2[8], out[8];
+    nonce_of(c1, 1); nonce_of(c2, 9); nonce_of(f1, 2); nonce_of(f2, 3);
+    rl_nonce_hello(&s, c1, f1, 0, out, false);
+    assert(rl_nonce_hello(&s, c2, f2, 11000, out, true) == RL_HELLO_NEW);
+}
+
+static void test_hello_udp_over_udp_new(void)
+{
+    rl_nonce_slot_t s = {0};
+    uint8_t c1[8], c2[8], f1[8], f2[8], out[8];
+    nonce_of(c1, 1); nonce_of(c2, 9); nonce_of(f1, 2); nonce_of(f2, 3);
+    rl_nonce_hello(&s, c1, f1, 0, out, true);
+    assert(rl_nonce_hello(&s, c2, f2, 1000, out, true) == RL_HELLO_NEW);
+}
+
+static void test_hello_lora_over_lora_new(void)
+{
+    rl_nonce_slot_t s = {0};
+    uint8_t c1[8], c2[8], f1[8], f2[8], out[8];
+    nonce_of(c1, 1); nonce_of(c2, 9); nonce_of(f1, 2); nonce_of(f2, 3);
+    rl_nonce_hello(&s, c1, f1, 0, out, false);
+    assert(rl_nonce_hello(&s, c2, f2, 1000, out, false) == RL_HELLO_NEW);
+}
+
+static void test_hello_udp_same_chal_repeat(void)
+{
+    rl_nonce_slot_t s = {0};
+    uint8_t c1[8], f1[8], f2[8], out[8];
+    nonce_of(c1, 1); nonce_of(f1, 2); nonce_of(f2, 3);
+    rl_nonce_hello(&s, c1, f1, 0, out, false);
+    assert(rl_nonce_hello(&s, c1, f2, 1000, out, true) == RL_HELLO_REPEAT && memcmp(out, f1, 8) == 0);
 }
 
 static void test_path_only_fresh_cmd_moves(void)
@@ -263,6 +309,11 @@ int main(void)
     test_hello_repeat_cap();
     test_hello_after_use_ignored();
     test_hello_other_chal_new();
+    test_hello_udp_cannot_void_lora_nonce();
+    test_hello_udp_after_ttl_new();
+    test_hello_udp_over_udp_new();
+    test_hello_lora_over_lora_new();
+    test_hello_udp_same_chal_repeat();
     test_path_only_fresh_cmd_moves();
     test_nonce_fresh_then_duplicate();
     test_rec_index();

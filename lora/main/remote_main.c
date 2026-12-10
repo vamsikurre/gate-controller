@@ -313,7 +313,10 @@ static bool exchange(lr_gate_t gate, lr_cmd_t cmd, uint16_t batt_mv, lr_msg_t *r
     s_cmd_len = lr_encode(&c, KEY, s_cmd);
     for (int t = 0; t < MAX_TRIES; t++) {
         xp_send(s_cmd, s_cmd_len);
-        if (s_path == RM_PATH_LORA) rnet_stop();   /* after the CMD is out, so Wi-Fi teardown never delays it */
+        if (s_path == RM_PATH_LORA) {
+            rnet_stop();   /* after the CMD is out, so Wi-Fi teardown never delays it */
+            if (t == 0) ESP_LOGI(TAG, "Wi-Fi stopped (LoRa won)");
+        }
         if (wait_msg(LR_REPLY, nm.nonce, -1, ACK_WAIT_MS, reply, false, NULL)) return true;
     }
     return false;

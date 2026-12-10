@@ -52,7 +52,8 @@ bool cfg_nets_set(const rn_list_t *in);            /* validates, bumps ver, save
 void cfg_nets_relay_ip(const uint8_t ip[4]);       /* bumps ver only if the IP changed and the list was ever set */
 void cfg_reset(void);                  /* erase settings (not records); caller reboots */
 
-void rec_hello(int rid, uint16_t batt_mv, uint8_t sver, uint8_t nver, const uint8_t fw[4], float rssi, float snr, uint32_t via_ip);
+void rec_hello(int rid, uint16_t batt_mv, uint8_t sver, uint8_t nver, const uint8_t fw[4]);
+void rec_via(int rid, uint32_t via_ip, float rssi, float snr);   /* how the press arrived: via_ip 0 = LoRa */
 void rec_cmd(int rid, uint8_t gate, uint8_t cmd);
 void rec_result(int rid, uint8_t result);   /* also persists the record */
 void rec_get(int rid, remote_rec_t *out);

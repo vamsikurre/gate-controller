@@ -9,6 +9,7 @@ void rl_nonce_issue(rl_nonce_slot_t *s, const uint8_t fresh[LR_NONCE_LEN], uint6
     s->first_ms = now_ms;
     memset(s->chal, 0, LR_NONCE_LEN);
     s->live = true;
+    s->udp_issued = false;
 }
 
 rl_check_t rl_nonce_check(rl_nonce_slot_t *s, const uint8_t nonce[LR_NONCE_LEN], uint64_t now_ms)
@@ -29,7 +30,7 @@ rl_check_t rl_nonce_check(rl_nonce_slot_t *s, const uint8_t nonce[LR_NONCE_LEN],
 }
 
 rl_hello_t rl_nonce_hello(rl_nonce_slot_t *s, const uint8_t chal[LR_NONCE_LEN], const uint8_t fresh[LR_NONCE_LEN],
-                          uint64_t now_ms, uint8_t out[LR_NONCE_LEN])
+                          uint64_t now_ms, uint8_t out[LR_NONCE_LEN], bool from_udp)
 {
     if (s->live && memcmp(s->chal, chal, LR_NONCE_LEN) == 0 &&
         now_ms >= s->first_ms && now_ms - s->first_ms < RL_NONCE_CAP_MS) {
@@ -37,12 +38,17 @@ rl_hello_t rl_nonce_hello(rl_nonce_slot_t *s, const uint8_t chal[LR_NONCE_LEN], 
         memcpy(out, s->nonce, LR_NONCE_LEN);
         return RL_HELLO_REPEAT;
     }
+    /* a LAN replay must not void a LoRa press in flight */
+    if (from_udp && s->live && !s->udp_issued && now_ms >= s->issued_ms && now_ms - s->issued_ms < RL_NONCE_TTL_MS) {
+        return RL_HELLO_IGNORE;
+    }
     /* has_used: a zeroed slot must not read a zero challenge as already used */
     if (s->has_used && memcmp(s->used_chal, chal, LR_NONCE_LEN) == 0) {
         return RL_HELLO_IGNORE;
     }
     rl_nonce_issue(s, fresh, now_ms);
     memcpy(s->chal, chal, LR_NONCE_LEN);
+    s->udp_issued = from_udp;
     memcpy(out, fresh, LR_NONCE_LEN);
     return RL_HELLO_NEW;
 }

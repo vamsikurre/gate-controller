@@ -273,13 +273,14 @@ static void handle_packet(const uint8_t *buf, int len, const rl_path_t *from)
     rl_nonce_slot_t *slot = &s_nonce[rid - 1];
 
     if (m.type == LR_HELLO) {
-        rec_hello(rid, m.batt_mv, m.sver, m.nver, m.fw, from->udp ? 0 : radio_rssi(),
-                  from->udp ? 0 : radio_snr(), from->udp ? from->ip : 0);
         lr_msg_t r = { .type = LR_NONCE, .rid = (uint8_t)rid };
         memcpy(r.chal, m.chal, LR_NONCE_LEN);        /* binds this nonce to the remote's HELLO */
         uint8_t fresh[LR_NONCE_LEN];
         esp_fill_random(fresh, LR_NONCE_LEN);
-        if (rl_nonce_hello(slot, m.chal, fresh, now_ms(), r.nonce) == RL_HELLO_IGNORE) return;
+        rl_hello_t h = rl_nonce_hello(slot, m.chal, fresh, now_ms(), r.nonce, from->udp != 0);
+        if (h == RL_HELLO_IGNORE) return;
+        /* only a new nonce is a new press: repeats and the losing path's late HELLO must not touch the card */
+        if (h == RL_HELLO_NEW) rec_hello(rid, m.batt_mv, m.sver, m.nver, m.fw);
         uint8_t pkt[LR_MAX_PKT];
         tx(from, pkt, lr_encode(&r, key, pkt));      /* the NONCE goes back the way the HELLO came */
         return;
@@ -292,6 +293,7 @@ static void handle_packet(const uint8_t *buf, int len, const rl_path_t *from)
     case RL_FRESH: {
         ESP_LOGI(TAG, "remote %d: gate %d cmd %d", rid, m.gate, m.cmd);
         rec_cmd(rid, m.gate, m.cmd);
+        rec_via(rid, from->udp ? from->ip : 0, from->udp ? 0 : radio_rssi(), from->udp ? 0 : radio_snr());
         gate_req_t g = { .rid = (uint8_t)rid, .cmd = m.cmd };
         memcpy(g.nonce, m.nonce, LR_NONCE_LEN);
         xQueueSend(s_gate_q[m.gate], &g, 0);

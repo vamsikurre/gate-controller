@@ -42,7 +42,13 @@ def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
     rid_s, _, hexkey = sys.argv[2].partition("-")
-    rid, key = int(rid_s), bytes.fromhex(hexkey)
+    try:
+        rid, key = int(rid_s), bytes.fromhex(hexkey)
+    except ValueError:
+        key = b""
+    if len(key) != 16:
+        print("bad pairing code: want <rid>-<32 hex chars>")
+        sys.exit(2)
     chal = os.urandom(8)
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.settimeout(2)
@@ -59,4 +65,5 @@ def main():
         sys.exit(1)
 
 
-main()
+if __name__ == "__main__":
+    main()

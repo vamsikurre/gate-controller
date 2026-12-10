@@ -23,6 +23,7 @@ typedef struct {
     uint8_t  chal[LR_NONCE_LEN];    /* HELLO challenge that got the live nonce (zero for local issue) */
     uint64_t first_ms;             /* when this nonce was first issued (cap anchor) */
     uint8_t  used_chal[LR_NONCE_LEN]; /* challenge of the HELLO whose nonce a CMD consumed */
+    bool     udp_issued;           /* the live nonce came from a UDP HELLO */
 } rl_nonce_slot_t;
 
 typedef enum { RL_FRESH, RL_DUPLICATE, RL_REJECT } rl_check_t;
@@ -38,9 +39,11 @@ rl_check_t rl_nonce_check(rl_nonce_slot_t *s, const uint8_t nonce[LR_NONCE_LEN],
 typedef enum { RL_HELLO_NEW, RL_HELLO_REPEAT, RL_HELLO_IGNORE } rl_hello_t;
 /* Same chal as the live, unused nonce and under the cap: copy that nonce to out, restart its TTL -> REPEAT.
  * Same chal as the nonce a CMD already used -> IGNORE (out untouched).
+ * A UDP HELLO with another chal while a LoRa-issued nonce is live, unused and inside the TTL -> IGNORE (a LAN host
+ * must not void a LoRa press; a real remote's UDP HELLO repeats its LoRa chal).
  * Otherwise issue `fresh` (voids the old one), out = fresh -> NEW. */
 rl_hello_t rl_nonce_hello(rl_nonce_slot_t *s, const uint8_t chal[LR_NONCE_LEN], const uint8_t fresh[LR_NONCE_LEN],
-                          uint64_t now_ms, uint8_t out[LR_NONCE_LEN]);
+                          uint64_t now_ms, uint8_t out[LR_NONCE_LEN], bool from_udp);
 
 typedef struct { uint8_t udp; uint32_t ip; uint16_t port; } rl_path_t;   /* udp 0 = LoRa; ip/port network order */
 /* Record `from` as the remote's reply path only for a fresh CMD. */
