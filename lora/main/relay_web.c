@@ -608,8 +608,10 @@ static esp_err_t nets_post(httpd_req_t *req)
             flash(true, "SSID must be 1-32 characters.");
             return back_home(req);
         }
-        if (!wu_form_get(body, "pass", pass, sizeof pass)) pass[0] = '\0';
-        if (pass[0] && !wu_valid_wifi_pass(pass)) {
+        bool got = wu_form_get(body, "pass", pass, sizeof pass);
+        if (!got) pass[0] = '\0';
+        /* a field that is present but too long or badly encoded must not pass as empty */
+        if ((!got && strstr(body, "pass=")) || (pass[0] && !wu_valid_wifi_pass(pass))) {
             flash(true, "Wi-Fi password must be 8-63 characters.");
             return back_home(req);
         }
