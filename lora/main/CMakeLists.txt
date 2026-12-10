@@ -1,5 +1,5 @@
 idf_component_register(SRCS "app_main.c" "proto.c" "hmac_mbedtls.c"
-                            "relay_logic.c" "remote_logic.c"
+                            "relay_logic.c" "remote_logic.c" "nets.c"
                             "radio.cpp" "led.c" "batt.c" "relay_main.c" "remote_main.c"
                             "web_util.c" "relay_config.c" "relay_web.c" "remote_setup.c" "relay_buttons.c"
                        INCLUDE_DIRS "."
