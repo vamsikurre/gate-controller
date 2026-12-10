@@ -54,7 +54,7 @@ LED_POCKET, LED_RIM_T, LED_RIM_H = 5.3, 0.8, 1.2   # rim under the lid centring 
 SLOT_L, SLOT_H = 4.5, 2.2   # slide switch slot (lever 1.5 + 2 travel + clearance)
 SLOT_Z = 0.0
 PILLAR = 8.0          # square pillar under each switch
-RIB_TOP = -2.5        # pillar tied to its side wall from the floor up to here: stiffer corner, and the
+RIB_TOP = -2.5        # switch-side pillar tied to its side wall from the floor up to here: stiffer corner, and the
                       # ~12 mm of wall above stays free to flex for the lid snap (full height would lock it)
 TACT_POCKET, TACT_RIM = 6.3, 0.8   # pillar-top rim locating the 6x6 switch (first prints: it slid around)
 TACT_LEG_W = 1.6                   # rim notches for the legs (at +/-2.25 on the x-facing sides) and wires
@@ -435,8 +435,9 @@ def build():
     for dy in (-BTN_DY, BTN_DY):
         x, y = CUT_X + BTN_X, BOT_CY + dy
         sp += cube(x - PILLAR / 2, y - PILLAR / 2, FLOOR_Z - 0.1, x + PILLAR / 2, y + PILLAR / 2, pillar_top + TACT_RIM)
-        wall = TUB_IN_Y[0] - 0.3 if dy < 0 else TUB_IN_Y[1] + 0.3     # 0.3 into the 1.0 wall
-        sp += cube(x - PILLAR / 2, min(y, wall), FLOOR_Z - 0.1, x + PILLAR / 2, max(y, wall), RIB_TOP)
+        if dy > 0:   # rib on the switch side only: the -y side is the Wi-Fi antenna's run (V1 fit)
+            wall = TUB_IN_Y[1] + 0.3                                  # 0.3 into the 1.0 wall
+            sp += cube(x - PILLAR / 2, y, FLOOR_Z - 0.1, x + PILLAR / 2, wall, RIB_TOP)
         sp -= cube(x - TACT_POCKET / 2, y - TACT_POCKET / 2, pillar_top, x + TACT_POCKET / 2, y + TACT_POCKET / 2, pillar_top + 1)
         for ly in (-2.25, 2.25):
             sp -= cube(x - PILLAR, y + ly - TACT_LEG_W / 2, pillar_top, x + PILLAR, y + ly + TACT_LEG_W / 2, pillar_top + 1)
