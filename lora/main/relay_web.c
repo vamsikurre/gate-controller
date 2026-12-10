@@ -676,6 +676,9 @@ static esp_err_t scan_get(httpd_req_t *req)
     if (!authed(req)) return ESP_OK;
     static wifi_ap_record_t recs[20];   /* httpd runs one request at a time */
     uint16_t n = 0;
+    /* on the hotspot the STA keeps retrying the saved network, and a connect in progress
+     * refuses scans: cancel it (the 30 s retry timer reconnects) */
+    if (!relay_wifi_connected() && relay_ap_active()) esp_wifi_disconnect();
     esp_err_t e = esp_wifi_scan_start(NULL, true);   /* blocking, ~2 s; briefly pauses the house link */
     if (e == ESP_OK) {
         n = sizeof recs / sizeof recs[0];
