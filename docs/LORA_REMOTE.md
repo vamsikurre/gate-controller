@@ -247,8 +247,11 @@ garage router: remotes store its IP. If the IP does change, the list version bum
 a remote only learns the new IP on a press that reaches the relay, e.g. over LoRa.
 
 **Per-floor check**: for each floor you want on the list, join that floor's Wi-Fi with a
-laptop or phone (e.g. Pydroid) and run, with the pairing code of any remote (the
-`<number>-<32 hex>` from that remote's pairing screen on the relay page):
+laptop or phone (e.g. Pydroid). First, on the relay page press **Add remote**, name it
+e.g. "floor test", and copy the pairing code it shows (`<number>-<32 hex>`, shown once).
+Use that code on every floor, and **Remove** that slot when done. No hardware is needed.
+Do **not** press New key on a real remote for this: it stops that remote until re-paired.
+On each floor run:
 
 ```
 python -I lora/tools/udp_check.py <relay-ip> <pairing code>
