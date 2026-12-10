@@ -48,3 +48,4 @@
 #define HTTP_TIMEOUT_MS      3000
 #define FLASH_HOLD_MS        3000
 #define FLASH_AWAKE_MS       120000
+#define LR_UDP_PORT          47100   /* remotes send the same signed packets here over Wi-Fi */

@@ -32,11 +32,13 @@
 #include "freertos/task.h"
 #include "nvs_flash.h"
 #include "board.h"
+#include "nets.h"
 #include "proto.h"
 #include "radio.h"
 #include "relay_config.h"
 #include "relay_buttons.h"
 #include "relay_logic.h"
+#include "relay_udp.h"
 #include "relay_web.h"
 #include "web_util.h"
 
@@ -62,6 +64,9 @@ static uint8_t s_ack_pkt[NUM_REMOTES][LR_MAX_PKT];   /* last ACK per remote, for
 static size_t s_ack_len[NUM_REMOTES];
 static uint8_t s_ack_nonce[NUM_REMOTES][LR_NONCE_LEN];
 static bool s_radio_ok;
+static QueueHandle_t s_udp_q;
+static rl_path_t s_path[NUM_REMOTES];                /* where each remote's last fresh CMD came from */
+static uint8_t s_nets_nonce[NUM_REMOTES][LR_NONCE_LEN];   /* nonce whose reply already got its NETS */
 
 static uint64_t now_ms(void)
 {
@@ -204,6 +209,12 @@ static void gate_task(void *arg)
 
 /* ------------------------------------------------------------------ radio task */
 
+static void tx(const rl_path_t *to, const uint8_t *pkt, size_t n)
+{
+    if (to->udp) relay_udp_send(to, pkt, n);
+    else if (s_radio_ok) radio_send(pkt, n);
+}
+
 static void send_reply(const reply_t *r)
 {
     if (r->led) relay_buttons_result((lr_stage_t)r->stage, (lr_result_t)r->result);
@@ -218,7 +229,9 @@ static void send_reply(const reply_t *r)
     /* remote reported an older settings version in its HELLO: send the wanted ones */
     relay_cfg_t cfg;
     remote_rec_t rec;
+    rn_list_t list;
     cfg_get(&cfg);
+    cfg_nets_get(&list);
     rec_get(r->rid, &rec);
     const rm_settings_t *want = &cfg.rset[r->rid - 1];
     if (want->ver != 0 && want->ver != rec.sver) {
@@ -226,20 +239,29 @@ static void send_reply(const reply_t *r)
         m.s_tx_dbm = want->tx_dbm;
         m.s_dclick_ms = want->dclick_ms;
     }
+    if (list.ver != 0 && list.ver != rec.nver) m.nver = list.ver;
     uint8_t key[LR_KEY_LEN];
     if (!key_for(r->rid, key)) return;          /* disabled meanwhile */
     uint8_t pkt[LR_MAX_PKT];
     size_t n = lr_encode(&m, key, pkt);
-    if (!s_radio_ok) return;
-    radio_send(pkt, n);
-    /* keep the latest reply per remote: a retried CMD with this nonce gets it again */
+    /* keep the latest reply per remote (even with the radio down): a retried CMD with this nonce gets it again */
     int i = r->rid - 1;
     memcpy(s_ack_pkt[i], pkt, n);
     s_ack_len[i] = n;
     memcpy(s_ack_nonce[i], r->nonce, LR_NONCE_LEN);
+    tx(&s_path[i], pkt, n);
+    if (!m.nver || memcmp(s_nets_nonce[i], r->nonce, LR_NONCE_LEN) == 0) return;
+    /* the remote was told a list follows: once per nonce, same path, after the reply */
+    memcpy(s_nets_nonce[i], r->nonce, LR_NONCE_LEN);
+    lr_nets_t parts[LR_NETS_PARTS_MAX];
+    int np = rn_make_parts(&list, r->rid, r->nonce, key, parts);   /* 0: invalid list, send nothing */
+    for (int k = 0; k < np; k++) {
+        uint8_t buf[LR_NETS_MAX];
+        tx(&s_path[i], buf, lr_nets_encode(&parts[k], key, buf));
+    }
 }
 
-static void handle_packet(const uint8_t *buf, int len)
+static void handle_packet(const uint8_t *buf, int len, const rl_path_t *from)
 {
     int rid = lr_peek_rid(buf, len);
     uint8_t key[LR_KEY_LEN];
@@ -251,18 +273,22 @@ static void handle_packet(const uint8_t *buf, int len)
     rl_nonce_slot_t *slot = &s_nonce[rid - 1];
 
     if (m.type == LR_HELLO) {
-        rec_hello(rid, m.batt_mv, m.sver, m.nver, m.fw, radio_rssi(), radio_snr(), 0);
+        rec_hello(rid, m.batt_mv, m.sver, m.nver, m.fw, from->udp ? 0 : radio_rssi(),
+                  from->udp ? 0 : radio_snr(), from->udp ? from->ip : 0);
         lr_msg_t r = { .type = LR_NONCE, .rid = (uint8_t)rid };
         memcpy(r.chal, m.chal, LR_NONCE_LEN);        /* binds this nonce to the remote's HELLO */
-        esp_fill_random(r.nonce, LR_NONCE_LEN);
-        rl_nonce_issue(slot, r.nonce, now_ms());
+        uint8_t fresh[LR_NONCE_LEN];
+        esp_fill_random(fresh, LR_NONCE_LEN);
+        if (rl_nonce_hello(slot, m.chal, fresh, now_ms(), r.nonce) == RL_HELLO_IGNORE) return;
         uint8_t pkt[LR_MAX_PKT];
-        radio_send(pkt, lr_encode(&r, key, pkt));
+        tx(from, pkt, lr_encode(&r, key, pkt));      /* the NONCE goes back the way the HELLO came */
         return;
     }
     if (m.type != LR_CMD) return;
 
-    switch (rl_nonce_check(slot, m.nonce, now_ms())) {
+    rl_check_t chk = rl_nonce_check(slot, m.nonce, now_ms());
+    rl_path_note(&s_path[rid - 1], chk, from);
+    switch (chk) {
     case RL_FRESH: {
         ESP_LOGI(TAG, "remote %d: gate %d cmd %d", rid, m.gate, m.cmd);
         rec_cmd(rid, m.gate, m.cmd);
@@ -274,7 +300,7 @@ static void handle_packet(const uint8_t *buf, int len)
     case RL_DUPLICATE:
         /* a retry: resend our reply if it is ready (gate task may still be on HTTP) */
         if (s_ack_len[rid - 1] && memcmp(s_ack_nonce[rid - 1], m.nonce, LR_NONCE_LEN) == 0) {
-            radio_send(s_ack_pkt[rid - 1], s_ack_len[rid - 1]);
+            tx(from, s_ack_pkt[rid - 1], s_ack_len[rid - 1]);
         }
         break;
     case RL_REJECT:
@@ -285,14 +311,17 @@ static void handle_packet(const uint8_t *buf, int len)
 
 static void radio_task(void *arg)
 {
-    uint8_t buf[LR_MAX_PKT + 8];
+    uint8_t buf[LR_NETS_MAX];
+    const rl_path_t lora = {0};
     for (;;) {
         if (s_radio_ok) {
             int n = radio_recv(buf, sizeof buf, 50);
-            if (n > 0) handle_packet(buf, n);
+            if (n > 0) handle_packet(buf, n, &lora);
         } else {
             vTaskDelay(pdMS_TO_TICKS(50));
         }
+        udp_in_t u;
+        while (xQueueReceive(s_udp_q, &u, 0) == pdTRUE) handle_packet(u.buf, u.len, &u.from);
         reply_t r;
         while (xQueueReceive(s_tx_q, &r, 0) == pdTRUE) send_reply(&r);
     }
@@ -569,7 +598,10 @@ void relay_main(void)
         /* 8 KB: gate HTTP calls hold two relay_cfg_t copies (~1 KB each) under the http client */
         xTaskCreate(gate_task, g ? "gate_back" : "gate_front", 8192, (void *)(intptr_t)g, 5, NULL);
     }
-    xTaskCreate(radio_task, "radio", 6144, NULL, 6, NULL);   /* holds relay_cfg_t copies (~1.2 KB) */
+    s_udp_q = xQueueCreate(8, sizeof(udp_in_t));
+    relay_udp_start(s_udp_q);
+    /* 8 KB: relay_cfg_t copies (~1.2 KB) + rn_list_t (~0.8 KB) + NETS parts (~1 KB) + a 255 B packet */
+    xTaskCreate(radio_task, "radio", 8192, NULL, 6, NULL);
     relay_buttons_start(local_cmd, relay_ap_toggle);
     console_start();
 }
