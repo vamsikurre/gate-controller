@@ -32,7 +32,7 @@ static void test_each_packet_type_roundtrip(void)
     lr_msg_t h = { .type = LR_HELLO, .rid = 2 };
     memset(h.chal, 0x5A, LR_NONCE_LEN);
     size_t n = lr_encode(&h, KEY, buf);
-    assert(n == 25);
+    assert(n == 26);
     assert(lr_decode(buf, n, KEY, &d) == LR_OK && d.type == LR_HELLO && d.rid == 2 && d.chal[3] == 0x5A);
 
     lr_msg_t nn = { .type = LR_NONCE, .rid = 2 };
@@ -45,7 +45,7 @@ static void test_each_packet_type_roundtrip(void)
     lr_msg_t r = { .type = LR_REPLY, .rid = 1, .stage = LR_STAGE_FINAL, .result = LR_RES_CLOSED };
     memset(r.nonce, 0x3C, LR_NONCE_LEN);
     n = lr_encode(&r, KEY, buf);
-    assert(n == 24);
+    assert(n == 25);
     assert(lr_decode(buf, n, KEY, &d) == LR_OK);
     assert(d.type == LR_REPLY && d.stage == LR_STAGE_FINAL && d.result == LR_RES_CLOSED && d.nonce[0] == 0x3C);
 }
@@ -58,7 +58,7 @@ static void test_hello_carries_battery(void)
     for (int i = 0; i < 3; i++) {
         lr_msg_t h = { .type = LR_HELLO, .rid = 1, .batt_mv = mv[i], .sver = 7, .fw = { 0x64, 0xda, 0x11, 0xa0 } };
         size_t n = lr_encode(&h, KEY, buf);
-        assert(n == 25);
+        assert(n == 26);
         assert(lr_decode(buf, n, KEY, &d) == LR_OK && d.batt_mv == mv[i] && d.sver == 7);
         assert(d.fw[0] == 0x64 && d.fw[1] == 0xda && d.fw[2] == 0x11 && d.fw[3] == 0xa0);
     }
@@ -71,7 +71,7 @@ static void test_reply_carries_settings(void)
     lr_msg_t r = { .type = LR_REPLY, .rid = 2, .stage = LR_STAGE_ACK, .result = LR_RES_MOVING,
                    .sver = 4, .s_tx_dbm = 14, .s_dclick_ms = 600 };
     size_t n = lr_encode(&r, KEY, buf);
-    assert(n == 24);
+    assert(n == 25);
     assert(lr_decode(buf, n, KEY, &d) == LR_OK && d.sver == 4 && d.s_tx_dbm == 14 && d.s_dclick_ms == 600);
     r.s_tx_dbm = -3;
     n = lr_encode(&r, KEY, buf);
@@ -157,6 +157,54 @@ static void test_field_range_rejected(void)
     assert(lr_decode(buf, n, KEY, &d) == LR_BAD_FIELD);
 }
 
+static void test_hello_reply_carry_nver(void)
+{
+    lr_msg_t h = { .type = LR_HELLO, .rid = 3, .batt_mv = 3900, .sver = 7, .nver = 42 };
+    uint8_t b[LR_MAX_PKT]; lr_msg_t d;
+    assert(lr_encode(&h, KEY, b) == 26);
+    assert(lr_decode(b, 26, KEY, &d) == LR_OK && d.nver == 42);
+    lr_msg_t r = { .type = LR_REPLY, .rid = 3, .stage = LR_STAGE_ACK, .result = LR_RES_MOVING, .nver = 9 };
+    assert(lr_encode(&r, KEY, b) == 25);
+    assert(lr_decode(b, 25, KEY, &d) == LR_OK && d.nver == 9);
+}
+
+static void test_nets_roundtrip_and_flips(void)
+{
+    lr_nets_t p = { .rid = 2, .ver = 5, .part = 1, .count = 2, .ct_len = 100 };
+    memset(p.nonce, 0xA5, LR_NONCE_LEN);
+    for (int i = 0; i < 100; i++) p.ct[i] = (uint8_t)i;
+    uint8_t b[LR_NETS_MAX]; lr_nets_t d;
+    size_t n = lr_nets_encode(&p, KEY, b);
+    assert(n == LR_NETS_HDR + 100 + LR_MAC_LEN);
+    assert(lr_nets_decode(b, n, KEY, &d) == LR_OK);
+    assert(d.rid == 2 && d.ver == 5 && d.part == 1 && d.count == 2 && d.ct_len == 100);
+    assert(memcmp(d.ct, p.ct, 100) == 0 && memcmp(d.nonce, p.nonce, LR_NONCE_LEN) == 0);
+    for (size_t i = 0; i < n; i++) { b[i] ^= 1; assert(lr_nets_decode(b, n, KEY, &d) != LR_OK); b[i] ^= 1; }
+    assert(lr_nets_decode(b, n, OTHER, &d) == LR_BAD_MAC);
+    lr_msg_t m; assert(lr_decode(b, n, KEY, &m) != LR_OK);           /* not a command packet */
+}
+
+static void test_nets_bad_fields(void)
+{
+    lr_nets_t p = { .rid = 1, .ver = 1, .part = 2, .count = 2, .ct_len = 10 };
+    uint8_t b[LR_NETS_MAX]; lr_nets_t d;
+    assert(lr_nets_decode(b, lr_nets_encode(&p, KEY, b), KEY, &d) == LR_BAD_FIELD);   /* part >= count */
+    p.part = 0; p.count = 5;
+    assert(lr_nets_decode(b, lr_nets_encode(&p, KEY, b), KEY, &d) == LR_BAD_FIELD);   /* > 4 parts */
+    p.count = 1; p.ver = 0;
+    assert(lr_nets_decode(b, lr_nets_encode(&p, KEY, b), KEY, &d) == LR_BAD_FIELD);   /* ver 0 */
+}
+
+static void test_aes_ctr_roundtrip(void)
+{
+    uint8_t iv[16] = { 1 }, buf[40], orig[40];
+    for (int i = 0; i < 40; i++) orig[i] = buf[i] = (uint8_t)(i * 7);
+    lr_aes128_ctr(KEY, iv, buf, 40);
+    assert(memcmp(buf, orig, 40) != 0);
+    lr_aes128_ctr(KEY, iv, buf, 40);
+    assert(memcmp(buf, orig, 40) == 0);
+}
+
 int main(void)
 {
     test_cmd_roundtrip();
@@ -169,6 +217,10 @@ int main(void)
     test_type_confusion_rejected();
     test_nonce_challenge_is_signed();
     test_field_range_rejected();
+    test_hello_reply_carry_nver();
+    test_nets_roundtrip_and_flips();
+    test_nets_bad_fields();
+    test_aes_ctr_roundtrip();
     puts("test_proto OK");
     return 0;
 }
