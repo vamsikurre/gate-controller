@@ -3,8 +3,10 @@
  *
  *   wake on OPEN/CLOSE -> (OPEN: count presses for 400 ms, double = partial)
  *   -> battery check -> (both held 3 s: stay awake for flashing) -> read gate switch
- *   -> HELLO(challenge) -> NONCE(echoing it) -> CMD signed over the nonce -> ACK
+ *   -> HELLO(challenge) on LoRa and, once joined, UDP -> first NONCE picks the path
+ *   -> CMD signed over the nonce -> ACK, on that path only
  *   -> while moving: wait for FINAL, and a new press sends a new command (stop)
+ *   -> a newer Wi-Fi network list follows the reply in NETS parts: collect and save it
  *   -> LED -> low-battery blink -> deep sleep
  */
 #include "sdkconfig.h"
@@ -17,6 +19,7 @@
 #include "esp_random.h"
 #include "esp_sleep.h"
 #include "esp_timer.h"
+#include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "batt.h"
@@ -25,6 +28,7 @@
 #include "proto.h"
 #include "radio.h"
 #include "remote_logic.h"
+#include "remote_net.h"
 #include "remote_setup.h"
 #include "nvs.h"
 #include "esp_app_desc.h"
@@ -43,6 +47,14 @@ static uint8_t s_key[LR_KEY_LEN];
 
 /* Settings the relay delivered in an earlier reply (TX power, double-click window). */
 static rm_settings_t s_set = RM_SETTINGS_DEFAULT;
+/* Wi-Fi networks and relay address the relay delivered (n = 0: never use Wi-Fi). */
+static rn_list_t s_nets;
+static rm_path_t s_path;          /* this exchange's path, picked by the first NONCE */
+static bool s_radio_off;          /* SX1262 asleep because UDP won */
+static uint8_t s_cmd[LR_MAX_PKT]; /* this exchange's CMD, resent as the UDP keepalive */
+static size_t s_cmd_len;
+static rn_asm_t s_asm;            /* a list on its way for this press */
+static bool s_asm_on;
 
 static void settings_load(void)
 {
@@ -56,6 +68,9 @@ static void settings_load(void)
     rm_settings_t got;
     size_t len = sizeof got;
     if (nvs_get_blob(h, "set", &got, &len) == ESP_OK && len == sizeof got && rm_settings_valid(&got)) s_set = got;
+    len = sizeof s_nets;
+    if (nvs_get_blob(h, "nets", &s_nets, &len) != ESP_OK || len != sizeof s_nets || s_nets.n > RN_MAX)
+        memset(&s_nets, 0, sizeof s_nets);
     nvs_close(h);
 }
 
@@ -133,6 +148,7 @@ static void radio_pins_hold(void)
 
 static void go_to_sleep(void)
 {
+    rnet_stop();
     radio_sleep();
     led_off();
     for (int i = 0; i < 300 && (pressed(PIN_BTN_OPEN) || pressed(PIN_BTN_CLOSE)); i++) {
@@ -161,61 +177,143 @@ static void go_to_sleep(void)
     esp_deep_sleep_start();
 }
 
+/* A verified NETS part for the list this press expects; save the list once complete. */
+static void nets_take(const uint8_t *buf, int n)
+{
+    static rn_list_t got;
+    lr_nets_t p;
+    if (!s_asm_on || lr_nets_decode(buf, n, KEY, &p) != LR_OK || !rn_asm_add(&s_asm, &p, KEY, &got)) return;
+    s_asm_on = false;
+    nvs_handle_t h;
+    if (nvs_open("remote", NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_erase_key(h, "nhint");                      /* hints are per list index */
+    if (nvs_set_blob(h, "nets", &got, sizeof got) == ESP_OK && nvs_commit(h) == ESP_OK) {
+        ESP_LOGI(TAG, "network list v%u saved (%u networks)", got.ver, got.n);
+        s_nets = got;
+    }
+    nvs_close(h);
+}
+
+static void xp_send(const uint8_t *buf, size_t len)
+{
+    if (s_path == RM_PATH_UDP) rnet_send(buf, len);
+    else radio_send(buf, len);
+}
+
+/* One RX_SLICE_MS radio slice (unless the radio sleeps), then whatever UDP has. */
+static int xp_recv(uint8_t *buf, size_t cap, rm_path_t *from)
+{
+    if (!s_radio_off) {
+        int n = radio_recv(buf, cap, RX_SLICE_MS);
+        if (n > 0) {
+            *from = RM_PATH_LORA;
+            return n;
+        }
+    } else {
+        vTaskDelay(pdMS_TO_TICKS(RX_SLICE_MS));
+    }
+    *from = RM_PATH_UDP;
+    return rnet_recv(buf, cap);
+}
+
 /* Wait for a valid packet of `type` for this remote. match: its nonce (replies)
  * or chal (NONCE) must equal this, or NULL for any. stage: required reply stage,
  * or -1. Ignores everything else. If watch_buttons, returns early with *press set
- * to the button pressed (after both were seen released). */
+ * to the button pressed (after both were seen released), and over UDP resends the CMD as a
+ * keepalive. Packets come from s_path only; with no path yet, the first match picks it.
+ * NETS parts are collected on the way. */
 static bool wait_msg(uint8_t type, const uint8_t *match, int stage, uint32_t ms, lr_msg_t *out,
                      bool watch_buttons, int *press)
 {
     uint32_t start = now_ms();
+    uint32_t kept = start;
     bool released = false;
-    uint8_t buf[LR_MAX_PKT + 8];
+    uint8_t buf[LR_NETS_MAX];
     for (;;) {
         uint32_t used = now_ms() - start;
         if (used >= ms) return false;
-        uint32_t slice = ms - used;
         if (watch_buttons) {
-            if (slice > 50) slice = 50;
             bool o = pressed(PIN_BTN_OPEN), c = pressed(PIN_BTN_CLOSE);
             if (!o && !c) released = true;
             else if (released) { *press = o ? PIN_BTN_OPEN : PIN_BTN_CLOSE; return false; }
+            /* the relay answers a duplicate CMD with its latest reply: recovers a lost FINAL, keeps NAT open */
+            if (s_path == RM_PATH_UDP && now_ms() - kept >= UDP_KEEPALIVE_MS) {
+                rnet_send(s_cmd, s_cmd_len);
+                kept = now_ms();
+            }
         }
-        int n = radio_recv(buf, sizeof buf, slice);
+        rm_path_t from;
+        int n = xp_recv(buf, sizeof buf, &from);
         if (n <= 0 || lr_peek_rid(buf, n) != RID) continue;
+        if (buf[0] == LR_NETS) {
+            if (from == s_path) nets_take(buf, n);
+            continue;
+        }
         lr_msg_t m;
         if (lr_decode(buf, n, KEY, &m) != LR_OK || m.type != type) continue;
         if (match && memcmp(type == LR_NONCE ? m.chal : m.nonce, match, LR_NONCE_LEN) != 0) continue;
         if (stage >= 0 && m.stage != stage) continue;
+        if (!rm_path_take(&s_path, from)) continue;   /* the losing path's late NONCE */
+        if (m.type == LR_REPLY && m.nver != 0 && m.nver != s_nets.ver &&
+            !(s_asm_on && s_asm.ver == m.nver && memcmp(s_asm.nonce, m.nonce, LR_NONCE_LEN) == 0)) {
+            rn_asm_start(&s_asm, m.nonce, m.nver);   /* the relay sends the list after this reply */
+            s_asm_on = true;
+        }
         *out = m;
         return true;
     }
 }
 
-/* HELLO/NONCE/CMD/ACK, one round. Retries resend identical bytes; a lost-ACK
- * command is never re-issued under a new nonce (it could run twice). */
+/* HELLO/NONCE/CMD/ACK, one round, LoRa and UDP racing for the NONCE. Retries resend identical
+ * bytes; a lost-ACK command is never re-issued under a new nonce (it could run twice). */
 static bool exchange(lr_gate_t gate, lr_cmd_t cmd, uint16_t batt_mv, lr_msg_t *reply)
 {
-    lr_msg_t h = { .type = LR_HELLO, .rid = RID, .batt_mv = batt_mv, .sver = s_set.ver };
+    lr_msg_t h = { .type = LR_HELLO, .rid = RID, .batt_mv = batt_mv, .sver = s_set.ver, .nver = s_nets.ver };
     wu_fw_from_version(esp_app_get_description()->version, h.fw);   /* stays 0 if not a git build */
     esp_fill_random(h.chal, LR_NONCE_LEN);
     uint8_t hello[LR_MAX_PKT];
     size_t hello_len = lr_encode(&h, KEY, hello);
 
+    s_path = RM_PATH_NONE;
+    if (s_nets.n > 0) rnet_start(&s_nets);
+    s_radio_off = false;   /* radio_send wakes a sleeping SX1262; its warm sleep kept every setting */
+
+    /* LoRa HELLO at 0, 1.5, 3 s; UDP HELLO once joined, then every second. Ends at the first NONCE,
+     * or when LoRa's tries are spent and Wi-Fi failed, is absent, or had its grace with an IP. */
     lr_msg_t nm;
-    bool got = false;
-    for (int t = 0; t < MAX_TRIES && !got; t++) {
-        radio_send(hello, hello_len);
-        got = wait_msg(LR_NONCE, h.chal, -1, NONCE_WAIT_MS, &nm, false, NULL);
+    uint32_t t0 = now_ms(), udp_next = 0;
+    int tries = 0;
+    for (;;) {
+        uint32_t t = now_ms() - t0;
+        if (tries < MAX_TRIES && t >= (uint32_t)tries * NONCE_WAIT_MS) {
+            radio_send(hello, hello_len);
+            tries++;
+        }
+        if (rnet_ready() && now_ms() >= udp_next) {
+            rnet_send(hello, hello_len);
+            udp_next = now_ms() + UDP_HELLO_RESEND_MS;
+        }
+        bool udp_spent = s_nets.n == 0 || rnet_failed() ||
+                         (rnet_ready() && now_ms() - rnet_ready_ms() >= UDP_NONCE_GRACE_MS);
+        if (t >= MAX_TRIES * NONCE_WAIT_MS && udp_spent) return false;
+        if (wait_msg(LR_NONCE, h.chal, -1, RX_SLICE_MS, &nm, false, NULL)) break;
     }
-    if (!got) return false;
+    if (s_path == RM_PATH_LORA) {
+        ESP_LOGI(TAG, "path: LoRa");
+    } else {
+        wifi_ap_record_t ap = { 0 };
+        esp_wifi_sta_get_ap_info(&ap);
+        ESP_LOGI(TAG, "path: Wi-Fi %s %d dBm", (char *)ap.ssid, ap.rssi);
+        radio_sleep();
+        s_radio_off = true;
+    }
 
     lr_msg_t c = { .type = LR_CMD, .rid = RID, .gate = gate, .cmd = cmd };
     memcpy(c.nonce, nm.nonce, LR_NONCE_LEN);
-    uint8_t pkt[LR_MAX_PKT];
-    size_t len = lr_encode(&c, KEY, pkt);
+    s_cmd_len = lr_encode(&c, KEY, s_cmd);
     for (int t = 0; t < MAX_TRIES; t++) {
-        radio_send(pkt, len);
+        xp_send(s_cmd, s_cmd_len);
+        if (s_path == RM_PATH_LORA) rnet_stop();   /* after the CMD is out, so Wi-Fi teardown never delays it */
         if (wait_msg(LR_REPLY, nm.nonce, -1, ACK_WAIT_MS, reply, false, NULL)) return true;
     }
     return false;
@@ -316,6 +414,10 @@ void remote_main(void)
     if (radio_init()) {
         radio_set_power(s_set.tx_dbm);
         outcome = run(gate, cmd, mv > 65535 ? 65535 : (uint16_t)mv);
+        /* a list still on its way after the final result: give it a few more seconds */
+        lr_msg_t x;
+        for (uint32_t t0 = now_ms(); s_asm_on && now_ms() - t0 < NETS_EXTRA_MS;)
+            wait_msg(LR_NETS, NULL, -1, RX_SLICE_MS, &x, false, NULL);
     }
     led_play(rm_led_for(outcome));
     if (batt == RM_BATT_LOW_STATE) led_play(rm_led_for(RM_BATT_LOW));

@@ -48,6 +48,8 @@ bool remote_creds_save(uint8_t rid, const uint8_t key[16])
     if (nvs_open("remote", NVS_READWRITE, &h) != ESP_OK) return false;
     bool ok = nvs_set_u8(h, "rid", rid) == ESP_OK && nvs_set_blob(h, "key", key, 16) == ESP_OK;
     nvs_erase_key(h, "set");
+    nvs_erase_key(h, "nets");                        /* a re-paired remote gets its slot's list fresh */
+    nvs_erase_key(h, "nhint");
     ok = ok && nvs_commit(h) == ESP_OK;
     nvs_close(h);
     return ok;

@@ -49,3 +49,10 @@
 #define FLASH_HOLD_MS        3000
 #define FLASH_AWAKE_MS       120000
 #define LR_UDP_PORT          47100   /* remotes send the same signed packets here over Wi-Fi */
+/* Remote Wi-Fi path, raced against LoRa (spec: Remote 2-5, Network list sync 4) */
+#define UDP_HELLO_RESEND_MS  1000
+#define WIFI_JOIN_MS         5000    /* scan + join + DHCP, from rnet_start      */
+#define UDP_NONCE_GRACE_MS   2000    /* how long UDP may wait for a NONCE once up */
+#define UDP_KEEPALIVE_MS     10000   /* CMD resend while waiting for FINAL        */
+#define NETS_EXTRA_MS        8000    /* stay awake for list parts after a final   */
+#define RX_SLICE_MS          20
