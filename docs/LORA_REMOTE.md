@@ -263,8 +263,13 @@ a command, so it cannot move a gate. A floor that prints `NO ANSWER` stays off t
 show "Wi-Fi from <ip>"; from the cellar and the street it shows LoRa RSSI/SNR as before.
 Where two listed networks are heard, the remote's log shows which (the stronger) it joined.
 
-**Lost remote**: disable it on the relay page **and** change the Wi-Fi passwords on the
-list (and in the router): a remote stores them unencrypted in its flash.
+**Lost remote**: it stores the Wi-Fi passwords unencrypted in its flash, so change them,
+in this order (remotes only learn a new password on their next press, so changing the
+router first leaves the others LoRa-only):
+1. Disable the lost remote on the relay page.
+2. On the network card, re-add each SSID with its new password (same SSID replaces it).
+3. Press each remaining remote once within LoRa range so it gets the new list.
+4. Then change the passwords on the routers.
 
 ## Pairing a remote
 
