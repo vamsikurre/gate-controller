@@ -229,8 +229,10 @@ static void remote_row(httpd_req_t *req, int rid, const relay_cfg_t *c, time_t n
             b == RM_BATT_OK ? "" : " class=low", rm_batt_percent(r.batt_mv), r.batt_mv / 1000, (r.batt_mv % 1000) / 10,
             b == RM_BATT_CUTOFF_STATE ? " <span class=low>CUTOFF</span>" : b == RM_BATT_LOW_STATE ? " <span class=low>LOW</span>" : "");
     }
-    out(req, "<td>%s<br>%s %s &rarr; %s</td><td>%d dBm<br><span class=muted>%d dB SNR</span></td>", when,
-        GATE_NAME[r.gate & 1], CMD_NAME[r.cmd < 3 ? r.cmd : 0], RES_NAME[r.result < 8 ? r.result : 0], r.rssi, r.snr);
+    out(req, "<td>%s<br>%s %s &rarr; %s</td>", when,
+        GATE_NAME[r.gate & 1], CMD_NAME[r.cmd < 3 ? r.cmd : 0], RES_NAME[r.result < 8 ? r.result : 0]);
+    if (r.via_ip) out(req, "<td>Wi-Fi from %u.%u.%u.%u</td>", r.via_ip & 255, (r.via_ip >> 8) & 255, (r.via_ip >> 16) & 255, r.via_ip >> 24);
+    else out(req, "<td>%d dBm<br><span class=muted>%d dB SNR</span></td>", r.rssi, r.snr);
     uint8_t mine[4] = { 0 };
     char fwhex[9];
     wu_fw_hex(r.fw, fwhex);
@@ -272,6 +274,9 @@ static void remote_card(httpd_req_t *req, int rid, const relay_cfg_t *c)
                                                     : "<span class=muted>not set: remote uses its defaults (20 dBm, 400 ms)</span>")
                       : r.sver == w->ver ? "<span class=ok>applied &#10003;</span>"
                       : "<span class=low>pending</span> <span class=muted>(applies after the remote's next press)</span>";
+    rn_list_t nl;
+    cfg_nets_get(&nl);
+    if (nl.ver != 0 && r.nver == nl.ver) out(req, "<br><span class=ok>list v%u applied &#10003;</span>", nl.ver);
     out(req, "<br><form method=post action=/rset>");
     hidden_token(req);
     out(req, "<input type=hidden name=r value=%d>Remote TX <input type=number name=dbm min=2 max=22 value=%d> dBm "
@@ -323,6 +328,25 @@ static esp_err_t root_get(httpd_req_t *req)
     hidden_token(req);
     out(req, "<input type=hidden name=a value=add>Add remote: <input type=text name=n placeholder='name, e.g. Amma' maxlength=24 required> "
              "<button>Add</button></form></div>");
+
+    rn_list_t nl;
+    cfg_nets_get(&nl);
+    out(req, "<h2>Wi-Fi networks for remotes</h2><div class=card>");
+    if (nl.ver == 0) out(req, "<span class=muted>No list yet: remotes only use LoRa.</span><br>");
+    else out(req, "<span class=muted>List version %u &middot; relay at %u.%u.%u.%u</span><br>", nl.ver,
+             nl.relay_ip[0], nl.relay_ip[1], nl.relay_ip[2], nl.relay_ip[3]);
+    for (int i = 0; i < nl.n; i++) {
+        out(req, "<form method=post action=/nets>");
+        hidden_token(req);
+        out(req, "%s <input type=hidden name=a value=del><input type=hidden name=i value=%d><button>Remove</button></form><br>",
+            esc(nl.net[i].ssid, e1, sizeof e1), i);
+    }
+    out(req, "<form method=post action=/nets>");
+    hidden_token(req);
+    out(req, "<input type=hidden name=a value=add>SSID <input type=text name=ssid maxlength=32 required> "
+             "password <input type=password name=pass placeholder='(empty keeps the stored one)' maxlength=63> "
+             "<button>Add</button></form><br><span class=muted>Up to %d networks. Same SSID replaces it. "
+             "Remotes try these over Wi-Fi when LoRa gets no answer. Passwords are never shown.</span></div>", RN_MAX);
 
     out(req, "<h2>Gates</h2>");
     for (int g = 0; g < 2; g++) {
@@ -564,6 +588,50 @@ static esp_err_t rset_post(httpd_req_t *req)
     return back_home(req);
 }
 
+static esp_err_t nets_post(httpd_req_t *req)
+{
+    char body[BODY_MAX], a[8], ssid[40], pass[72];
+    if (!post_ok(req, body, sizeof body)) return ESP_OK;
+    rn_list_t l;
+    cfg_nets_get(&l);
+    if (!wu_form_get(body, "a", a, sizeof a)) a[0] = '\0';
+    if (strcmp(a, "del") == 0) {
+        int i = form_int(body, "i", 0, RN_MAX - 1, -1);
+        if (i < 0 || i >= l.n) {
+            flash(true, "Bad request.");
+            return back_home(req);
+        }
+        memmove(&l.net[i], &l.net[i + 1], (l.n - i - 1) * sizeof l.net[0]);
+        memset(&l.net[--l.n], 0, sizeof l.net[0]);
+    } else if (strcmp(a, "add") == 0) {
+        if (!wu_form_get(body, "ssid", ssid, sizeof ssid) || !wu_valid_ssid(ssid)) {
+            flash(true, "SSID must be 1-32 characters.");
+            return back_home(req);
+        }
+        if (!wu_form_get(body, "pass", pass, sizeof pass)) pass[0] = '\0';
+        if (pass[0] && !wu_valid_wifi_pass(pass)) {
+            flash(true, "Wi-Fi password must be 8-63 characters.");
+            return back_home(req);
+        }
+        int i = 0;
+        while (i < l.n && strcmp(l.net[i].ssid, ssid) != 0) i++;
+        bool fresh = i == l.n;
+        if (fresh && l.n >= RN_MAX) {
+            flash(true, "The list is full (%d networks): remove one first.", RN_MAX);
+            return back_home(req);
+        }
+        if (fresh) l.n++;
+        strcpy(l.net[i].ssid, ssid);
+        if (fresh || pass[0]) strcpy(l.net[i].pass, pass);   /* replacing with an empty password keeps the stored one */
+    } else {
+        flash(true, "Bad request.");
+        return back_home(req);
+    }
+    bool ok = cfg_nets_set(&l);
+    flash(!ok, ok ? "Network list saved: remotes pick it up with their next press." : "Could not save.");
+    return back_home(req);
+}
+
 static esp_err_t gate_post(httpd_req_t *req)
 {
     char body[BODY_MAX], ip[40], key[40];
@@ -798,7 +866,7 @@ void web_start(void)
 
     httpd_handle_t srv = NULL;
     httpd_config_t hc = HTTPD_DEFAULT_CONFIG();
-    hc.max_uri_handlers = 14;
+    hc.max_uri_handlers = 15;
     hc.stack_size = 8192;
     hc.lru_purge_enable = true;
     if (httpd_start(&srv, &hc) != ESP_OK) {
@@ -812,6 +880,7 @@ void web_start(void)
         { .uri = "/log",      .method = HTTP_GET,  .handler = log_get },
         { .uri = "/remote",   .method = HTTP_POST, .handler = remote_post },
         { .uri = "/rset",     .method = HTTP_POST, .handler = rset_post },
+        { .uri = "/nets",     .method = HTTP_POST, .handler = nets_post },
         { .uri = "/gate",     .method = HTTP_POST, .handler = gate_post },
         { .uri = "/gatetest", .method = HTTP_POST, .handler = gatetest_post },
         { .uri = "/wifi",     .method = HTTP_POST, .handler = wifi_post },

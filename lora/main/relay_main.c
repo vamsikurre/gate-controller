@@ -251,7 +251,7 @@ static void handle_packet(const uint8_t *buf, int len)
     rl_nonce_slot_t *slot = &s_nonce[rid - 1];
 
     if (m.type == LR_HELLO) {
-        rec_hello(rid, m.batt_mv, m.sver, m.fw, radio_rssi(), radio_snr());
+        rec_hello(rid, m.batt_mv, m.sver, m.nver, m.fw, radio_rssi(), radio_snr(), 0);
         lr_msg_t r = { .type = LR_NONCE, .rid = (uint8_t)rid };
         memcpy(r.chal, m.chal, LR_NONCE_LEN);        /* binds this nonce to the remote's HELLO */
         esp_fill_random(r.nonce, LR_NONCE_LEN);
@@ -446,6 +446,11 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ESP_LOGI(TAG, "Wi-Fi up: " IPSTR, IP2STR(&((ip_event_got_ip_t *)data)->ip_info.ip));
         s_connected = true;
+        {
+            esp_ip4_addr_t ip = ((ip_event_got_ip_t *)data)->ip_info.ip;
+            uint8_t b[4] = { esp_ip4_addr1(&ip), esp_ip4_addr2(&ip), esp_ip4_addr3(&ip), esp_ip4_addr4(&ip) };
+            cfg_nets_relay_ip(b);
+        }
         esp_timer_stop(s_fallback_timer);
         if (!s_ap_manual) ap_off();
         if (!s_sntp_started) {

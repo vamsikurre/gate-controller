@@ -1,6 +1,7 @@
 #include <string.h>
 #include <time.h>
 #include "esp_log.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -18,6 +19,7 @@ static const char *TAG = "cfg";
 static SemaphoreHandle_t s_mx;
 static nvs_handle_t s_nvs;
 static relay_cfg_t s_cfg;
+static rn_list_t s_nets;   /* outside s_cfg: task stacks hold copies of that; kept by cfg_reset */
 static remote_rec_t s_rec[RELAY_MAX_REMOTES + 1];   /* index: rl_rec_index(rid); last = local id 0 */
 
 /* Reset clears these. Remote keys and enable flags are deliberately NOT reset: a
@@ -32,6 +34,14 @@ static void load_str(const char *key, char *out, size_t cap, const char *def)
         strncpy(out, def, cap - 1);
         out[cap - 1] = '\0';
     }
+}
+
+static bool nets_valid(const rn_list_t *l)
+{
+    if (l->n > RN_MAX) return false;
+    for (int i = 0; i < l->n; i++)
+        if (!wu_valid_ssid(l->net[i].ssid) || !wu_valid_wifi_pass(l->net[i].pass)) return false;
+    return true;
 }
 
 static void load(void)
@@ -82,6 +92,9 @@ static void load(void)
             s_cfg.rset[i] = def;
         }
     }
+    size_t nl = sizeof s_nets;
+    if (nvs_get_blob(s_nvs, "nets", &s_nets, &nl) != ESP_OK || nl != sizeof s_nets || !nets_valid(&s_nets))
+        memset(&s_nets, 0, sizeof s_nets);
     int8_t dbm = LORA_POWER_DBM;
     nvs_get_i8(s_nvs, "txdbm", &dbm);
     s_cfg.tx_dbm = dbm;
@@ -159,6 +172,49 @@ bool cfg_set(const relay_cfg_t *in)
     return e == ESP_OK;
 }
 
+void cfg_nets_get(rn_list_t *out)
+{
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    *out = s_nets;
+    xSemaphoreGive(s_mx);
+}
+
+/* Caller holds s_mx. First version is random so a remote holding a list from before a relay wipe
+ * is unlikely to match it by chance (as rset_post does). */
+static bool nets_save(rn_list_t *l)
+{
+    l->ver = l->ver == 0 ? (uint8_t)(1 + esp_random() % 255) : l->ver >= 255 ? 1 : l->ver + 1;
+    nvs_set_blob(s_nvs, "nets", l, sizeof *l);
+    esp_err_t e = nvs_commit(s_nvs);
+    if (e == ESP_OK) s_nets = *l;
+    else ESP_LOGE(TAG, "nets save failed: %s", esp_err_to_name(e));
+    return e == ESP_OK;
+}
+
+bool cfg_nets_set(const rn_list_t *in)
+{
+    if (!nets_valid(in)) return false;
+    rn_list_t l = *in;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    l.ver = s_nets.ver;
+    memcpy(l.relay_ip, s_nets.relay_ip, 4);
+    bool ok = nets_save(&l);
+    xSemaphoreGive(s_mx);
+    return ok;
+}
+
+void cfg_nets_relay_ip(const uint8_t ip[4])
+{
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    if (memcmp(s_nets.relay_ip, ip, 4) != 0) {
+        rn_list_t l = s_nets;
+        memcpy(l.relay_ip, ip, 4);
+        if (l.ver != 0) nets_save(&l);
+        else memcpy(s_nets.relay_ip, ip, 4);   /* nothing to sync yet: no bump, persisted with the first list */
+    }
+    xSemaphoreGive(s_mx);
+}
+
 void cfg_reset(void)
 {
     xSemaphoreTake(s_mx, portMAX_DELAY);
@@ -177,7 +233,7 @@ static void stamp(remote_rec_t *r)
     r->last_uptime_s = esp_timer_get_time() / 1000000;
 }
 
-void rec_hello(int rid, uint16_t batt_mv, uint8_t sver, const uint8_t fw[4], float rssi, float snr)
+void rec_hello(int rid, uint16_t batt_mv, uint8_t sver, uint8_t nver, const uint8_t fw[4], float rssi, float snr, uint32_t via_ip)
 {
     int i = rl_rec_index(rid);
     if (i < 0 || rid == LOCAL_RID) return;
@@ -186,6 +242,8 @@ void rec_hello(int rid, uint16_t batt_mv, uint8_t sver, const uint8_t fw[4], flo
     stamp(r);
     r->batt_mv = batt_mv;
     r->sver = sver;
+    r->nver = nver;
+    r->via_ip = via_ip;
     memcpy(r->fw, fw, sizeof r->fw);
     r->rssi = (int16_t)rssi;
     r->snr = (int8_t)snr;
