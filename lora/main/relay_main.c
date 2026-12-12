@@ -462,7 +462,8 @@ static void relay_ap_toggle(void)
 /* Join the strongest heard network of: the saved Wi-Fi, then the remotes' network list.
  * Async scan; SCAN_DONE picks. Only scans we start here are ours (the /scan page runs its own). */
 static volatile bool s_picking;
-static bool s_on_saved;   /* the network joined is the saved Wi-Fi (learned into the list once it works) */
+static bool s_on_saved;
+static int s_fails;       /* joins failed since the last pick: rescan every 3rd (a first auth often times out) */   /* the network joined is the saved Wi-Fi (learned into the list once it works) */
 
 static void pick_start(void)
 {
@@ -522,12 +523,14 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         s_connected = false;
         if (!s_ap_on) {
-            pick_start();
+            if (++s_fails % 3) esp_wifi_connect();
+            else pick_start();
             if (!esp_timer_is_active(s_fallback_timer)) esp_timer_start_once(s_fallback_timer, FALLBACK_US);
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ESP_LOGI(TAG, "Wi-Fi up: " IPSTR, IP2STR(&((ip_event_got_ip_t *)data)->ip_info.ip));
         s_connected = true;
+        s_fails = 0;
         {
             esp_ip4_addr_t ip = ((ip_event_got_ip_t *)data)->ip_info.ip;
             uint8_t b[4] = { esp_ip4_addr1(&ip), esp_ip4_addr2(&ip), esp_ip4_addr3(&ip), esp_ip4_addr4(&ip) };
