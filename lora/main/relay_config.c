@@ -215,6 +215,20 @@ void cfg_nets_relay_ip(const uint8_t ip[4])
     xSemaphoreGive(s_mx);
 }
 
+void cfg_nets_learn(const char *ssid, const char *pass)
+{
+    static rn_list_t l;   /* static (guarded by s_mx): called on the small sys_evt stack */
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    l = s_nets;
+    if (rn_learn(&l, ssid, pass)) {
+        nets_save(&l);
+        ESP_LOGI(TAG, "network list: learned %s", ssid);
+    } else if (s_nets.n >= RN_MAX) {
+        ESP_LOGW(TAG, "network list full: %s not added", ssid);
+    }
+    xSemaphoreGive(s_mx);
+}
+
 void cfg_reset(void)
 {
     xSemaphoreTake(s_mx, portMAX_DELAY);

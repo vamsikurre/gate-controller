@@ -235,6 +235,13 @@ Adding an SSID that is already listed replaces it (an empty password on a replac
 the stored one). A password is empty for an open network, else 8-63 characters.
 Passwords are never shown back. The card shows the list version and the relay's IP.
 
+The relay itself also uses this list: on boot and on every reconnect it scans and joins
+the strongest heard network out of its saved Wi-Fi (card "Wi-Fi", wins ties) and this
+list. Once it gets an IP on the saved Wi-Fi, that SSID + password is added to the list
+(or its password updated), so a network chosen through **Scan for networks** reaches
+the remotes too. A full list is left as is. Only list networks that can reach the gates:
+the relay may join any of them.
+
 - Every change bumps the list version. A remote gets the new list (encrypted, over the
   path its press used) right after the relay answers its *next* press. That press can
   keep the result LED waiting up to about 8 s, once.

@@ -459,19 +459,70 @@ static void relay_ap_toggle(void)
     ESP_LOGI(TAG, "buttons' hotspot on for 10 min");
 }
 
+/* Join the strongest heard network of: the saved Wi-Fi, then the remotes' network list.
+ * Async scan; SCAN_DONE picks. Only scans we start here are ours (the /scan page runs its own). */
+static volatile bool s_picking;
+static bool s_on_saved;   /* the network joined is the saved Wi-Fi (learned into the list once it works) */
+
+static void pick_start(void)
+{
+    if (s_picking) return;
+    s_picking = esp_wifi_scan_start(NULL, false) == ESP_OK;
+    if (!s_picking) esp_wifi_connect();          /* busy: try the current config as before */
+}
+
+static void pick_done(void)
+{
+    static wifi_ap_record_t recs[20];
+    static rn_seen_t seen[20];
+    static rn_list_t cand, nets;              /* static: runs on the small sys_evt stack */
+    static relay_cfg_t c;
+    static wifi_config_t wc;
+    uint16_t n = sizeof recs / sizeof recs[0];
+    if (esp_wifi_scan_get_ap_records(&n, recs) != ESP_OK) n = 0;
+    for (int i = 0; i < n; i++) {
+        strlcpy(seen[i].ssid, (const char *)recs[i].ssid, sizeof seen[i].ssid);
+        seen[i].rssi = recs[i].rssi;
+    }
+    cfg_get(&c);
+    cfg_nets_get(&nets);
+    memset(&cand, 0, sizeof cand);
+    strcpy(cand.net[0].ssid, c.wifi_ssid);      /* saved Wi-Fi first: wins ties */
+    strcpy(cand.net[0].pass, c.wifi_pass);
+    cand.n = 1;
+    /* shortcut: a full list (8) plus a different saved Wi-Fi drops the list's last entry here */
+    for (int i = 0; i < nets.n && cand.n < RN_MAX; i++)
+        if (strcmp(nets.net[i].ssid, c.wifi_ssid) != 0) cand.net[cand.n++] = nets.net[i];
+    int order[RN_MAX];
+    int best = rn_rank(&cand, seen, n, order) > 0 ? order[0] : 0;   /* none heard (or hidden): saved Wi-Fi */
+    memset(&wc, 0, sizeof wc);
+    strncpy((char *)wc.sta.ssid, cand.net[best].ssid, sizeof wc.sta.ssid);
+    strncpy((char *)wc.sta.password, cand.net[best].pass, sizeof wc.sta.password);
+    s_on_saved = best == 0;
+    ESP_LOGI(TAG, "Wi-Fi: joining %s%s", cand.net[best].ssid, best ? " (strongest listed)" : "");
+    memset(&c, 0, sizeof c);
+    memset(&cand, 0, sizeof cand);
+    esp_wifi_set_config(WIFI_IF_STA, &wc);
+    memset(&wc, 0, sizeof wc);
+    memset(&nets, 0, sizeof nets);
+    esp_wifi_connect();
+}
+
 static void retry_cb(void *arg)
 {
-    if (!s_connected) esp_wifi_connect();
+    if (!s_connected) pick_start();
 }
 
 static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        esp_wifi_connect();
+        pick_start();
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
+        if (s_picking) { s_picking = false; pick_done(); }
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         s_connected = false;
         if (!s_ap_on) {
-            esp_wifi_connect();
+            pick_start();
             if (!esp_timer_is_active(s_fallback_timer)) esp_timer_start_once(s_fallback_timer, FALLBACK_US);
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
@@ -481,6 +532,12 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
             esp_ip4_addr_t ip = ((ip_event_got_ip_t *)data)->ip_info.ip;
             uint8_t b[4] = { esp_ip4_addr1(&ip), esp_ip4_addr2(&ip), esp_ip4_addr3(&ip), esp_ip4_addr4(&ip) };
             cfg_nets_relay_ip(b);
+        }
+        if (s_on_saved) {
+            static relay_cfg_t c;   /* static: sys_evt stack is small */
+            cfg_get(&c);
+            cfg_nets_learn(c.wifi_ssid, c.wifi_pass);   /* joined, so the password is proven */
+            memset(&c, 0, sizeof c);
         }
         esp_timer_stop(s_fallback_timer);
         if (!s_ap_manual) ap_off();
@@ -500,6 +557,7 @@ static void wifi_start(void)
     esp_netif_create_default_wifi_ap();
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&init));
+    esp_wifi_set_storage(WIFI_STORAGE_RAM);   /* pick_done sets the STA config on every retry: no flash writes */
     esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, NULL);
     esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event, NULL);
     const esp_timer_create_args_t fa = { .callback = fallback_cb, .name = "wifi_fallback" };

@@ -34,3 +34,7 @@ bool rn_asm_add(rn_asm_t *a, const lr_nets_t *p, const uint8_t key[16], rn_list_
 
 /* List indices of networks heard in the scan, strongest first (best RSSI per SSID). Returns the count. */
 int rn_rank(const rn_list_t *l, const rn_seen_t *seen, int n_seen, int order[RN_MAX]);
+
+/* Add ssid/pass to the list, or update the password of an entry with that SSID.
+ * Returns true if the list changed; false if already identical or the list is full. */
+bool rn_learn(rn_list_t *l, const char *ssid, const char *pass);

@@ -49,7 +49,8 @@ void cfg_get(relay_cfg_t *out);        /* consistent snapshot */
 bool cfg_set(const relay_cfg_t *in);   /* validates every field; false = nothing saved */
 void cfg_nets_get(rn_list_t *out);                 /* consistent snapshot; ver 0 = never set */
 bool cfg_nets_set(const rn_list_t *in);            /* validates, bumps ver, saves; false = nothing saved */
-void cfg_nets_relay_ip(const uint8_t ip[4]);       /* bumps ver only if the IP changed and the list was ever set */
+void cfg_nets_relay_ip(const uint8_t ip[4]);
+void cfg_nets_learn(const char *ssid, const char *pass);  /* add/update a network the relay joined (rn_learn) */       /* bumps ver only if the IP changed and the list was ever set */
 void cfg_reset(void);                  /* erase settings (not records); caller reboots */
 
 void rec_hello(int rid, uint16_t batt_mv, uint8_t sver, uint8_t nver, const uint8_t fw[4]);

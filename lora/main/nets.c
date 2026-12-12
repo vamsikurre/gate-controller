@@ -136,3 +136,18 @@ int rn_rank(const rn_list_t *l, const rn_seen_t *seen, int n_seen, int order[RN_
     }
     return cnt;
 }
+
+bool rn_learn(rn_list_t *l, const char *ssid, const char *pass)
+{
+    int i = 0;
+    while (i < l->n && strcmp(l->net[i].ssid, ssid) != 0) i++;
+    if (i == l->n) {
+        if (l->n >= RN_MAX) return false;
+        l->n++;
+        strcpy(l->net[i].ssid, ssid);
+    } else if (strcmp(l->net[i].pass, pass) == 0) {
+        return false;
+    }
+    strcpy(l->net[i].pass, pass);
+    return true;
+}

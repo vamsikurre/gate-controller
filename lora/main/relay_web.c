@@ -364,7 +364,8 @@ static esp_err_t root_get(httpd_req_t *req)
     hidden_token(req);
     out(req, "SSID <input type=text name=ssid value='%s' maxlength=32> "
              "password <input type=password name=pass placeholder='(unchanged)' maxlength=63> "
-             "<button>Save</button></form> <a href=/scan>Scan for networks</a><br><span class=muted>Applies after reboot. If the relay "
+             "<button>Save</button></form> <a href=/scan>Scan for networks</a><br><span class=muted>Applies after reboot. The relay joins the strongest of this and the "
+             "networks for remotes; once joined, this one is added to that list. If the relay "
              "cannot join for 60 s it runs hotspot LoRa-Relay (page password) at http://192.168.4.1/</span></div>",
         esc(c.wifi_ssid, e2, sizeof e2));
 

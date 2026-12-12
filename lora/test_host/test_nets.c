@@ -145,6 +145,17 @@ static void test_rank_strongest_first(void)
     assert(order[0] == 1 && order[1] == 0);
 }
 
+static void test_learn(void)
+{
+    rn_list_t l;
+    memset(&l, 0, sizeof l);
+    assert(rn_learn(&l, "A", "password1") && l.n == 1);
+    assert(!rn_learn(&l, "A", "password1"));                       /* identical: no change */
+    assert(rn_learn(&l, "A", "password2") && l.n == 1 && strcmp(l.net[0].pass, "password2") == 0);
+    for (int i = 1; i < RN_MAX; i++) { char s[4] = { 'B', (char)('0' + i), 0 }; assert(rn_learn(&l, s, "")); }
+    assert(l.n == RN_MAX && !rn_learn(&l, "Z", "password1"));      /* full */
+}
+
 int main(void)
 {
     test_nets_roundtrip_one_part();
@@ -156,6 +167,7 @@ int main(void)
     test_asm_duplicate_part();
     test_parse_rejects_overrun();
     test_rank_strongest_first();
+    test_learn();
     printf("test_nets: all passed\n");
     return 0;
 }
