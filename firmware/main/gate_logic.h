@@ -74,6 +74,7 @@ typedef struct {
     int      level;       /* debounced close-switch level (0 = magnet at sensor) */
     uint32_t stable_ms;   /* how long it has held that level (saturates) */
     uint32_t pend_ms;     /* how long a different level has been seen */
+    bool     pend_moved;  /* that level, when first seen, meant a move */
 } close_watch_t;
 
 /**

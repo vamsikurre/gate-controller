@@ -58,9 +58,14 @@ bool close_watch_step(close_watch_t *w, int level, bool latched_closed, bool idl
         if (w->stable_ms < CLOSE_WATCH_SETTLE_MS) w->stable_ms += dt_ms;
         return false;
     }
+    /* Judge the edge by the state at its first sample: while it debounces, the gate's
+     * own arrival on the switch latches Closed and ends the move. */
+    if (w->pend_ms == 0) {
+        w->pend_moved = latched_closed && idle && w->stable_ms >= CLOSE_WATCH_SETTLE_MS;
+    }
     w->pend_ms += dt_ms;
     if (w->pend_ms < CLOSE_WATCH_DEBOUNCE_MS) return false;
-    bool moved = latched_closed && idle && w->stable_ms >= CLOSE_WATCH_SETTLE_MS;
+    bool moved = w->pend_moved;
     w->level = level;
     w->stable_ms = w->pend_ms;
     w->pend_ms = 0;

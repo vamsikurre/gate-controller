@@ -129,7 +129,7 @@ static int cw_run(close_watch_t *w, int level, bool closed, bool idle, int ms)
 
 static void test_close_watch_front_overshoot(void)
 {
-    close_watch_t w = { 1, 0, 0 };
+    close_watch_t w = { 1, 0, 0, false };
     cw_run(&w, 1, false, true, 5000);              /* partly open, switch free */
     assert(cw_run(&w, 0, false, true, 500) == 0);  /* arrives: magnet passes ... */
     assert(cw_run(&w, 1, true, true, 500) == 0);   /* ... overshoot frees it: no move */
@@ -139,20 +139,31 @@ static void test_close_watch_front_overshoot(void)
 
 static void test_close_watch_back_held(void)
 {
-    close_watch_t w = { 0, 0, 0 };
+    close_watch_t w = { 0, 0, 0, false };
     assert(cw_run(&w, 0, true, true, 60000) == 0); /* rests shut, switch held */
     assert(cw_run(&w, 1, true, true, 100) == 1);   /* button: leaves the switch */
 }
 
 static void test_close_watch_ignores(void)
 {
-    close_watch_t w = { 1, 0, 0 };
+    close_watch_t w = { 1, 0, 0, false };
     cw_run(&w, 1, true, true, 60000);
     assert(cw_run(&w, 0, true, true, 20) == 0);    /* 20 ms glitch */
     assert(cw_run(&w, 1, true, true, 3000) == 0);
     assert(cw_run(&w, 0, true, false, 500) == 0);  /* our own command moving it */
     cw_run(&w, 1, true, true, 3000);
     assert(cw_run(&w, 0, false, true, 500) == 0);  /* already known open */
+}
+
+static void test_close_watch_our_close_arrives(void)
+{
+    /* our CLOSE: the first sample on the magnet still reads moving; the latch then
+     * goes Closed and the move ends inside the debounce. Not a move by the button. */
+    close_watch_t w = { 1, 0, 0, false };
+    cw_run(&w, 1, false, false, 9000);
+    assert(close_watch_step(&w, 0, false, false, 10) == 0);
+    assert(cw_run(&w, 0, true, true, 400) == 0);
+    assert(cw_run(&w, 1, true, true, 500) == 0);   /* overshoot */
 }
 
 int main(void)
@@ -173,6 +184,7 @@ int main(void)
     test_close_watch_front_overshoot();
     test_close_watch_back_held();
     test_close_watch_ignores();
+    test_close_watch_our_close_arrives();
     puts("OK");
     return 0;
 }
