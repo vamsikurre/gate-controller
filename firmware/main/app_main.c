@@ -537,6 +537,13 @@ static void on_gate_status_changed(const char *status)
     update_status_in_app();
 }
 
+/* A report sent as MQTT dropped is lost and not resent: report again on reconnect,
+ * or the app can show "Closing" forever. */
+static void on_mqtt_connected(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    update_status_in_app();
+}
+
 static void app_prov_ip_event_handler(void* arg, esp_event_base_t event_base,
                                       int32_t event_id, void* event_data)
 {
@@ -620,6 +627,11 @@ void app_main(void)
                                      &app_prov_ip_event_handler, NULL);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to register IP event handler: %s", esp_err_to_name(err));
+    }
+    err = esp_event_handler_register(RMAKER_COMMON_EVENT, RMAKER_MQTT_EVENT_CONNECTED,
+                                     &on_mqtt_connected, NULL);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to register MQTT event handler: %s", esp_err_to_name(err));
     }
 
     /* Check for rapid power-cycle to reset Wi-Fi credentials */

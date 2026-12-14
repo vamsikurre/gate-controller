@@ -59,3 +59,29 @@ bool autoclose_in_window(int now_min, int start_min, int end_min);
  */
 bool autoclose_step(autoclose_state_t *st, const autoclose_cfg_t *cfg, int now_min,
                     gate_position_t pos, bool still, uint32_t tick_s);
+
+/* ---------------------------------------------------------------
+ * Close-switch watch: notice the gate moved by its own button or remote
+ * --------------------------------------------------------------- */
+
+/* How long the close switch must hold one level before a change counts. Longer
+ * than the front gate's ~0.5 s overshoot pulse as it arrives closed. */
+#define CLOSE_WATCH_SETTLE_MS   2000
+/* A new level must last this long (one 10 ms poll glitch is not an edge). */
+#define CLOSE_WATCH_DEBOUNCE_MS 30
+
+typedef struct {
+    int      level;       /* debounced close-switch level (0 = magnet at sensor) */
+    uint32_t stable_ms;   /* how long it has held that level (saturates) */
+    uint32_t pend_ms;     /* how long a different level has been seen */
+} close_watch_t;
+
+/**
+ * Call every poll with the raw close-switch level. Returns true when the switch
+ * changes while the gate reads closed, nobody here is moving it, and the switch
+ * had settled: the gate's own control board is moving it (wall button, its own
+ * remote). Works both where the switch stays pressed while shut (release = leaving)
+ * and where the gate rolls past the magnet (a fresh pulse = rolling back out).
+ */
+bool close_watch_step(close_watch_t *w, int level, bool latched_closed, bool idle,
+                      uint32_t dt_ms);

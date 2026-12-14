@@ -119,6 +119,42 @@ static void test_autoclose_unknown_position(void)
     assert(ac_run(&st, &AC, 23 * 60, GATE_POS_UNKNOWN, true, 200) == 0);
 }
 
+/* Feed one level for ms milliseconds in 10 ms polls; returns how many moves were seen. */
+static int cw_run(close_watch_t *w, int level, bool closed, bool idle, int ms)
+{
+    int moves = 0;
+    for (int t = 0; t < ms; t += 10) moves += close_watch_step(w, level, closed, idle, 10);
+    return moves;
+}
+
+static void test_close_watch_front_overshoot(void)
+{
+    close_watch_t w = { 1, 0, 0 };
+    cw_run(&w, 1, false, true, 5000);              /* partly open, switch free */
+    assert(cw_run(&w, 0, false, true, 500) == 0);  /* arrives: magnet passes ... */
+    assert(cw_run(&w, 1, true, true, 500) == 0);   /* ... overshoot frees it: no move */
+    assert(cw_run(&w, 1, true, true, 60000) == 0); /* rests shut */
+    assert(cw_run(&w, 0, true, true, 500) == 1);   /* button: rolls back past magnet */
+}
+
+static void test_close_watch_back_held(void)
+{
+    close_watch_t w = { 0, 0, 0 };
+    assert(cw_run(&w, 0, true, true, 60000) == 0); /* rests shut, switch held */
+    assert(cw_run(&w, 1, true, true, 100) == 1);   /* button: leaves the switch */
+}
+
+static void test_close_watch_ignores(void)
+{
+    close_watch_t w = { 1, 0, 0 };
+    cw_run(&w, 1, true, true, 60000);
+    assert(cw_run(&w, 0, true, true, 20) == 0);    /* 20 ms glitch */
+    assert(cw_run(&w, 1, true, true, 3000) == 0);
+    assert(cw_run(&w, 0, true, false, 500) == 0);  /* our own command moving it */
+    cw_run(&w, 1, true, true, 3000);
+    assert(cw_run(&w, 0, false, true, 500) == 0);  /* already known open */
+}
+
 int main(void)
 {
     test_format_status_open_reached();
@@ -134,6 +170,9 @@ int main(void)
     test_autoclose_gives_up();
     test_autoclose_off_or_no_clock();
     test_autoclose_unknown_position();
+    test_close_watch_front_overshoot();
+    test_close_watch_back_held();
+    test_close_watch_ignores();
     puts("OK");
     return 0;
 }

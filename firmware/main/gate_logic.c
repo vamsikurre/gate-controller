@@ -49,3 +49,20 @@ bool autoclose_step(autoclose_state_t *st, const autoclose_cfg_t *cfg, int now_m
     }
     return false;
 }
+
+bool close_watch_step(close_watch_t *w, int level, bool latched_closed, bool idle,
+                      uint32_t dt_ms)
+{
+    if (level == w->level) {
+        w->pend_ms = 0;
+        if (w->stable_ms < CLOSE_WATCH_SETTLE_MS) w->stable_ms += dt_ms;
+        return false;
+    }
+    w->pend_ms += dt_ms;
+    if (w->pend_ms < CLOSE_WATCH_DEBOUNCE_MS) return false;
+    bool moved = latched_closed && idle && w->stable_ms >= CLOSE_WATCH_SETTLE_MS;
+    w->level = level;
+    w->stable_ms = w->pend_ms;
+    w->pend_ms = 0;
+    return moved;
+}

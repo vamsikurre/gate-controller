@@ -847,6 +847,9 @@ static void position_monitor_task(void *arg)
      * true gate position with the RainMaker app on the first run. */
     gate_position_t last_pos = GATE_POS_UNKNOWN;
     bool last_obstruction = gate_is_obstructed();
+    gate_position_t raw0 = read_raw_position();
+    close_watch_t cw = { (raw0 == GATE_POS_CLOSED || raw0 == GATE_POS_UNKNOWN) ? 0 : 1, 0, 0 };
+    bool leaving_pulse = false;
 
     ESP_LOGI(TAG, "Position monitor started — initial: %s, obstructed: %s",
              gate_get_position_string(), last_obstruction ? "YES" : "no");
@@ -860,6 +863,22 @@ static void position_monitor_task(void *arg)
         gate_position_t raw_pos = read_raw_position();
         bool current_obstruction = gate_is_obstructed();
 
+        /* --- 0. Gate moved by its own control board (wall button, its own remote) ---
+         * Nothing tells us about those moves except the close switch changing. */
+        int cl_level = (raw_pos == GATE_POS_CLOSED || raw_pos == GATE_POS_UNKNOWN) ? 0 : 1;
+        bool idle = s_state == GATE_STATE_IDLE && s_movement == GATE_MOVE_NONE &&
+                    !s_in_partial_sequence;
+        if (close_watch_step(&cw, cl_level, s_latched_position == GATE_POS_CLOSED, idle,
+                             POSITION_POLL_MS)) {
+            ESP_LOGW(TAG, "Close switch changed with no command: gate moved by its own "
+                          "button or remote");
+            latch_partial();
+            leaving_pulse = (cl_level == 0);
+        }
+        if (cl_level == 1 || !idle) {
+            leaving_pulse = false;
+        }
+
         /* --- 1. Latching raw limit switch hits --- */
         if (raw_pos == GATE_POS_OPEN) {
             if (s_movement != GATE_MOVE_CLOSING) {
@@ -870,7 +889,8 @@ static void position_monitor_task(void *arg)
             /* The partial open's opening phase is timed, not tracked, and the gate
              * can still touch the closed switch as it starts: treat it as opening. */
             bool partial_opening = s_in_partial_sequence && s_last_cmd == GATE_CMD_PARTIAL_OPEN;
-            if (s_movement != GATE_MOVE_OPENING && !partial_opening) {
+            /* leaving_pulse: the gate rolling back out past the magnet, not arriving */
+            if (s_movement != GATE_MOVE_OPENING && !partial_opening && !leaving_pulse) {
                 s_latched_position = GATE_POS_CLOSED;
             }
         }
