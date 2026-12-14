@@ -129,7 +129,7 @@ static int cw_run(close_watch_t *w, int level, bool closed, bool idle, int ms)
 
 static void test_close_watch_front_overshoot(void)
 {
-    close_watch_t w = { 1, 0, 0, false };
+    close_watch_t w = { .level = 1 };
     cw_run(&w, 1, false, true, 5000);              /* partly open, switch free */
     assert(cw_run(&w, 0, false, true, 500) == 0);  /* arrives: magnet passes ... */
     assert(cw_run(&w, 1, true, true, 500) == 0);   /* ... overshoot frees it: no move */
@@ -139,14 +139,14 @@ static void test_close_watch_front_overshoot(void)
 
 static void test_close_watch_back_held(void)
 {
-    close_watch_t w = { 0, 0, 0, false };
+    close_watch_t w = { .level = 0 };
     assert(cw_run(&w, 0, true, true, 60000) == 0); /* rests shut, switch held */
     assert(cw_run(&w, 1, true, true, 100) == 1);   /* button: leaves the switch */
 }
 
 static void test_close_watch_ignores(void)
 {
-    close_watch_t w = { 1, 0, 0, false };
+    close_watch_t w = { .level = 1 };
     cw_run(&w, 1, true, true, 60000);
     assert(cw_run(&w, 0, true, true, 20) == 0);    /* 20 ms glitch */
     assert(cw_run(&w, 1, true, true, 3000) == 0);
@@ -159,11 +159,48 @@ static void test_close_watch_our_close_arrives(void)
 {
     /* our CLOSE: the first sample on the magnet still reads moving; the latch then
      * goes Closed and the move ends inside the debounce. Not a move by the button. */
-    close_watch_t w = { 1, 0, 0, false };
+    close_watch_t w = { .level = 1 };
     cw_run(&w, 1, false, false, 9000);
     assert(close_watch_step(&w, 0, false, false, 10) == 0);
     assert(cw_run(&w, 0, true, true, 400) == 0);
     assert(cw_run(&w, 1, true, true, 500) == 0);   /* overshoot */
+}
+
+static void test_close_watch_learns_overshoot(void)
+{
+    close_watch_t w = { .level = 1 };
+    cw_run(&w, 1, false, false, 9000);              /* our CLOSE travelling */
+    close_watch_step(&w, 0, false, false, 10);       /* arrives on the magnet */
+    cw_run(&w, 0, true, true, 400);
+    cw_run(&w, 1, true, true, 1000);                 /* lets go: not yet sure */
+    assert(!w.overshoots);
+    cw_run(&w, 1, true, true, 1500);                 /* stays free while shut */
+    assert(w.overshoots);
+}
+
+static void test_close_watch_no_overshoot(void)
+{
+    close_watch_t w = { .level = 1 };
+    cw_run(&w, 1, false, false, 9000);
+    close_watch_step(&w, 0, false, false, 10);
+    cw_run(&w, 0, true, true, 60000);                /* back gate: stays held */
+    assert(!w.overshoots);
+    /* flutter on arrival, then held again: not an overshoot either */
+    w = (close_watch_t){ .level = 1 };
+    cw_run(&w, 1, false, false, 9000);
+    close_watch_step(&w, 0, false, false, 10);
+    cw_run(&w, 0, true, true, 200);
+    cw_run(&w, 1, true, true, 100);
+    cw_run(&w, 0, true, true, 60000);
+    assert(!w.overshoots);
+}
+
+static void test_close_timeout_means_shut(void)
+{
+    assert(close_timeout_means_shut(true, false, 1));
+    assert(!close_timeout_means_shut(false, false, 1));  /* back gate: real failure */
+    assert(!close_timeout_means_shut(true, true, 1));    /* it moved past the magnet */
+    assert(!close_timeout_means_shut(true, false, 0));   /* sitting on the magnet */
 }
 
 int main(void)
@@ -185,6 +222,9 @@ int main(void)
     test_close_watch_back_held();
     test_close_watch_ignores();
     test_close_watch_our_close_arrives();
+    test_close_watch_learns_overshoot();
+    test_close_watch_no_overshoot();
+    test_close_timeout_means_shut();
     puts("OK");
     return 0;
 }

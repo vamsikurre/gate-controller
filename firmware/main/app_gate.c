@@ -38,6 +38,7 @@
 #include "driver/gpio.h"
 #include "esp_log.h"
 #include "esp_system.h"
+#include "nvs.h"
 #include "gate_logic.h"
 
 #include "app_priv.h"
@@ -75,6 +76,10 @@ static bool             s_stopped     = false;
 static gate_move_result_t s_move_result = GATE_RESULT_NONE;
 static bool             s_in_partial_sequence = false;
 static gate_position_t  s_latched_position = GATE_POS_UNKNOWN;
+/* This gate rolls past its close magnet and rests with the switch free (learned, in NVS) */
+static bool             s_overshoots = false;
+#define GATE_NVS_NS        "gate"
+#define GATE_NVS_OVERSHOOT "overshoot"
 
 /* Configurable timing (can be changed at runtime via RainMaker) */
 static uint32_t s_pulse_duration_ms  = DEFAULT_PULSE_OPEN_MS;
@@ -568,6 +573,14 @@ esp_err_t gate_init(void)
 
     s_latched_position = read_raw_position();
     s_state = GATE_STATE_IDLE;
+    nvs_handle_t h;
+    if (nvs_open(GATE_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        uint8_t v = 0;
+        if (nvs_get_u8(h, GATE_NVS_OVERSHOOT, &v) == ESP_OK) {
+            s_overshoots = v != 0;
+        }
+        nvs_close(h);
+    }
     ESP_LOGI(TAG, "Gate control initialised — all relays OFF, position: %s",
              gate_get_position_string());
     return ESP_OK;
@@ -848,8 +861,11 @@ static void position_monitor_task(void *arg)
     gate_position_t last_pos = GATE_POS_UNKNOWN;
     bool last_obstruction = gate_is_obstructed();
     gate_position_t raw0 = read_raw_position();
-    close_watch_t cw = { (raw0 == GATE_POS_CLOSED || raw0 == GATE_POS_UNKNOWN) ? 0 : 1, 0, 0 };
+    close_watch_t cw = { .level = (raw0 == GATE_POS_CLOSED || raw0 == GATE_POS_UNKNOWN) ? 0 : 1,
+                         .overshoots = s_overshoots };
     bool leaving_pulse = false;
+    bool cl_changed_in_close = false;   /* close switch changed during our current CLOSE */
+    gate_movement_t prev_movement = GATE_MOVE_NONE;
 
     ESP_LOGI(TAG, "Position monitor started — initial: %s, obstructed: %s",
              gate_get_position_string(), last_obstruction ? "YES" : "no");
@@ -868,8 +884,29 @@ static void position_monitor_task(void *arg)
         int cl_level = (raw_pos == GATE_POS_CLOSED || raw_pos == GATE_POS_UNKNOWN) ? 0 : 1;
         bool idle = s_state == GATE_STATE_IDLE && s_movement == GATE_MOVE_NONE &&
                     !s_in_partial_sequence;
-        if (close_watch_step(&cw, cl_level, s_latched_position == GATE_POS_CLOSED, idle,
-                             POSITION_POLL_MS)) {
+        if (s_movement == GATE_MOVE_CLOSING && prev_movement != GATE_MOVE_CLOSING) {
+            cl_changed_in_close = false;
+        }
+        prev_movement = s_movement;
+        int cw_level_before = cw.level;
+        bool moved_by_board = close_watch_step(&cw, cl_level,
+                                               s_latched_position == GATE_POS_CLOSED, idle,
+                                               POSITION_POLL_MS);
+        if (cw.level != cw_level_before) {
+            cl_changed_in_close = true;
+        }
+        if (cw.overshoots && !s_overshoots) {
+            s_overshoots = true;
+            ESP_LOGI(TAG, "Learned: this gate rolls past its close magnet and rests free");
+            nvs_handle_t h;
+            if (nvs_open(GATE_NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
+                if (nvs_set_u8(h, GATE_NVS_OVERSHOOT, 1) == ESP_OK) {
+                    nvs_commit(h);
+                }
+                nvs_close(h);
+            }
+        }
+        if (moved_by_board) {
             ESP_LOGW(TAG, "Close switch changed with no command: gate moved by its own "
                           "button or remote");
             latch_partial();
@@ -940,8 +977,19 @@ static void position_monitor_task(void *arg)
                 notify_status();
             }
 
-            if (!reached_target && s_movement != GATE_MOVE_NONE &&
-                ((int32_t)(xTaskGetTickCount() - s_move_deadline) >= 0)) {
+            bool timed_out = !reached_target && s_movement != GATE_MOVE_NONE &&
+                             ((int32_t)(xTaskGetTickCount() - s_move_deadline) >= 0);
+            if (timed_out && s_movement == GATE_MOVE_CLOSING &&
+                close_timeout_means_shut(s_overshoots, cl_changed_in_close, cl_level)) {
+                /* after a restart we may not know it was already shut past the magnet */
+                ESP_LOGI(TAG, "Close timed out without touching the close switch: "
+                              "this gate rests past its magnet, so it was already shut");
+                s_latched_position = GATE_POS_CLOSED;
+                s_movement = GATE_MOVE_NONE;
+                reached_target = true;
+                timed_out = false;
+            }
+            if (timed_out) {
                 ESP_LOGW(TAG, "⚠ Movement timeout — gate did not reach target in %d ms",
                          GATE_MOVE_TIMEOUT_MS);
                 s_stopped = true;

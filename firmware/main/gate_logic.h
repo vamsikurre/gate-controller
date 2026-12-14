@@ -75,6 +75,9 @@ typedef struct {
     uint32_t stable_ms;   /* how long it has held that level (saturates) */
     uint32_t pend_ms;     /* how long a different level has been seen */
     bool     pend_moved;  /* that level, when first seen, meant a move */
+    bool     pend_short;  /* that level ends a short press while closed */
+    bool     short_low;   /* the switch let go right after the gate arrived */
+    bool     overshoots;  /* seen: this gate rolls past its magnet and rests free */
 } close_watch_t;
 
 /**
@@ -86,3 +89,10 @@ typedef struct {
  */
 bool close_watch_step(close_watch_t *w, int level, bool latched_closed, bool idle,
                       uint32_t dt_ms);
+
+/**
+ * Our CLOSE timed out. On a gate that rests past its magnet (overshoots), a close
+ * that never changed the close switch and leaves it free means the gate was
+ * already shut: it never had to pass the magnet. Elsewhere it is a real failure.
+ */
+bool close_timeout_means_shut(bool overshoots, bool switch_changed, int level);

@@ -55,19 +55,34 @@ bool close_watch_step(close_watch_t *w, int level, bool latched_closed, bool idl
 {
     if (level == w->level) {
         w->pend_ms = 0;
-        if (w->stable_ms < CLOSE_WATCH_SETTLE_MS) w->stable_ms += dt_ms;
+        if (w->stable_ms < CLOSE_WATCH_SETTLE_MS) {
+            w->stable_ms += dt_ms;
+            /* let go on arrival and stayed free while closed: it overshoots */
+            if (w->stable_ms >= CLOSE_WATCH_SETTLE_MS && w->short_low && level == 1 &&
+                latched_closed && idle) {
+                w->overshoots = true;
+            }
+        }
         return false;
     }
     /* Judge the edge by the state at its first sample: while it debounces, the gate's
      * own arrival on the switch latches Closed and ends the move. */
     if (w->pend_ms == 0) {
         w->pend_moved = latched_closed && idle && w->stable_ms >= CLOSE_WATCH_SETTLE_MS;
+        w->pend_short = w->level == 0 && level == 1 && latched_closed && idle &&
+                        w->stable_ms < CLOSE_WATCH_SETTLE_MS;
     }
     w->pend_ms += dt_ms;
     if (w->pend_ms < CLOSE_WATCH_DEBOUNCE_MS) return false;
     bool moved = w->pend_moved;
+    w->short_low = w->pend_short;
     w->level = level;
     w->stable_ms = w->pend_ms;
     w->pend_ms = 0;
     return moved;
+}
+
+bool close_timeout_means_shut(bool overshoots, bool switch_changed, int level)
+{
+    return overshoots && !switch_changed && level == 1;
 }
