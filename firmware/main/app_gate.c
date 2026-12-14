@@ -866,6 +866,8 @@ static void position_monitor_task(void *arg)
     bool leaving_pulse = false;
     bool cl_changed_in_close = false;   /* close switch changed during our current CLOSE */
     gate_movement_t prev_movement = GATE_MOVE_NONE;
+    /* no limit switch at boot: shut past the magnet, or really mid-way; we can't tell yet */
+    bool pos_unknown = raw0 != GATE_POS_CLOSED && raw0 != GATE_POS_OPEN;
 
     ESP_LOGI(TAG, "Position monitor started — initial: %s, obstructed: %s",
              gate_get_position_string(), last_obstruction ? "YES" : "no");
@@ -886,6 +888,9 @@ static void position_monitor_task(void *arg)
                     !s_in_partial_sequence;
         if (s_movement == GATE_MOVE_CLOSING && prev_movement != GATE_MOVE_CLOSING) {
             cl_changed_in_close = false;
+        }
+        if (prev_movement != GATE_MOVE_NONE && s_movement == GATE_MOVE_NONE) {
+            pos_unknown = false;   /* a move we tracked ended (stop, timeout, arrival) */
         }
         prev_movement = s_movement;
         int cw_level_before = cw.level;
@@ -910,6 +915,7 @@ static void position_monitor_task(void *arg)
             ESP_LOGW(TAG, "Close switch changed with no command: gate moved by its own "
                           "button or remote");
             latch_partial();
+            pos_unknown = false;
             leaving_pulse = (cl_level == 0);
         }
         if (cl_level == 1 || !idle) {
@@ -980,7 +986,7 @@ static void position_monitor_task(void *arg)
             bool timed_out = !reached_target && s_movement != GATE_MOVE_NONE &&
                              ((int32_t)(xTaskGetTickCount() - s_move_deadline) >= 0);
             if (timed_out && s_movement == GATE_MOVE_CLOSING &&
-                close_timeout_means_shut(s_overshoots, cl_changed_in_close, cl_level)) {
+                close_timeout_means_shut(s_overshoots, cl_changed_in_close, cl_level, pos_unknown)) {
                 /* after a restart we may not know it was already shut past the magnet */
                 ESP_LOGI(TAG, "Close timed out without touching the close switch: "
                               "this gate rests past its magnet, so it was already shut");

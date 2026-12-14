@@ -95,4 +95,4 @@ bool close_watch_step(close_watch_t *w, int level, bool latched_closed, bool idl
  * that never changed the close switch and leaves it free means the gate was
  * already shut: it never had to pass the magnet. Elsewhere it is a real failure.
  */
-bool close_timeout_means_shut(bool overshoots, bool switch_changed, int level);
+bool close_timeout_means_shut(bool overshoots, bool switch_changed, int level, bool pos_unknown);

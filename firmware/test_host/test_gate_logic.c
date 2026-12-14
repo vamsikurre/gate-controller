@@ -197,10 +197,11 @@ static void test_close_watch_no_overshoot(void)
 
 static void test_close_timeout_means_shut(void)
 {
-    assert(close_timeout_means_shut(true, false, 1));
-    assert(!close_timeout_means_shut(false, false, 1));  /* back gate: real failure */
-    assert(!close_timeout_means_shut(true, true, 1));    /* it moved past the magnet */
-    assert(!close_timeout_means_shut(true, false, 0));   /* sitting on the magnet */
+    assert(close_timeout_means_shut(true, false, 1, true));
+    assert(!close_timeout_means_shut(false, false, 1, true));  /* back gate: real failure */
+    assert(!close_timeout_means_shut(true, true, 1, true));    /* it moved past the magnet */
+    assert(!close_timeout_means_shut(true, false, 0, true));   /* sitting on the magnet */
+    assert(!close_timeout_means_shut(true, false, 1, false));  /* seen stopping mid-way */
 }
 
 int main(void)

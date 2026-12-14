@@ -82,7 +82,8 @@ bool close_watch_step(close_watch_t *w, int level, bool latched_closed, bool idl
     return moved;
 }
 
-bool close_timeout_means_shut(bool overshoots, bool switch_changed, int level)
+bool close_timeout_means_shut(bool overshoots, bool switch_changed, int level, bool pos_unknown)
 {
-    return overshoots && !switch_changed && level == 1;
+    /* pos_unknown: "partial" only because we restarted; a seen mid-way stop is real */
+    return overshoots && !switch_changed && level == 1 && pos_unknown;
 }
