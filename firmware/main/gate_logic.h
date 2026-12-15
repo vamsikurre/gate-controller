@@ -39,6 +39,8 @@ typedef struct {
     uint16_t start_min;   /* window start, minutes after local midnight (0-1439) */
     uint16_t end_min;     /* window end; may be earlier than start (crosses midnight) */
     uint16_t delay_min;   /* how long the gate stays open before it is closed */
+    uint16_t day_delay_min; /* the same outside the window; 0 = never closes there.
+                             * Last field: an older stored blob lacks it (reads as 0). */
 } autoclose_cfg_t;
 
 typedef struct {
@@ -49,13 +51,17 @@ typedef struct {
 /* now_min inside [start, end). start == end means all day. */
 bool autoclose_in_window(int now_min, int start_min, int end_min);
 
+/* The delay that applies at now_min: delay_min in the window, else day_delay_min. */
+uint16_t autoclose_delay(const autoclose_cfg_t *cfg, int now_min);
+
 /**
  * Call every tick_s seconds. Returns true when CLOSE should be sent now.
  *   now_min  local minutes after midnight, or -1 while the clock is not set
  *   pos      limit-switch position
  *   still    no relay sequence, no movement, no obstruction signal
- * The open time counts outside the window too, so a gate left open in the
- * evening closes as the window starts. Any movement restarts the count.
+ * The open time counts across the window edge, so a gate left open in the
+ * evening closes as the window starts if it is already past the night delay.
+ * Any movement restarts the count.
  */
 bool autoclose_step(autoclose_state_t *st, const autoclose_cfg_t *cfg, int now_min,
                     gate_position_t pos, bool still, uint32_t tick_s);

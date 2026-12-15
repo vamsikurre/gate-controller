@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -113,6 +114,20 @@ static void test_autoclose_off_or_no_clock(void)
     assert(ac_run(&st, &AC, -1, GATE_POS_OPEN, true, 200) == 0);
 }
 
+static void test_autoclose_day_delay(void)
+{
+    autoclose_cfg_t c = AC;
+    c.day_delay_min = 15;
+    autoclose_state_t st = {0};
+    assert(autoclose_delay(&c, 12 * 60) == 15 && autoclose_delay(&c, 23 * 60) == 5);
+    assert(ac_run(&st, &c, 12 * 60, GATE_POS_OPEN, true, 179) == 0);   /* 14m55s by day */
+    assert(autoclose_step(&st, &c, 12 * 60, GATE_POS_OPEN, true, 5));   /* 15m */
+    st = (autoclose_state_t){0};
+    assert(ac_run(&st, &c, 23 * 60, GATE_POS_OPEN, true, 60) == 1);     /* 5m by night */
+    /* the stored blob from before day_delay_min existed is this long */
+    assert(offsetof(autoclose_cfg_t, day_delay_min) == 8);
+}
+
 static void test_autoclose_unknown_position(void)
 {
     autoclose_state_t st = {0};
@@ -218,6 +233,7 @@ int main(void)
     test_autoclose_closed_resets();
     test_autoclose_gives_up();
     test_autoclose_off_or_no_clock();
+    test_autoclose_day_delay();
     test_autoclose_unknown_position();
     test_close_watch_front_overshoot();
     test_close_watch_back_held();

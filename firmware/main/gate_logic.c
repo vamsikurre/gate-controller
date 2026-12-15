@@ -24,6 +24,12 @@ bool autoclose_in_window(int now_min, int start_min, int end_min)
     return now_min >= start_min || now_min < end_min;     /* crosses midnight */
 }
 
+uint16_t autoclose_delay(const autoclose_cfg_t *cfg, int now_min)
+{
+    return autoclose_in_window(now_min, cfg->start_min, cfg->end_min) ? cfg->delay_min
+                                                                        : cfg->day_delay_min;
+}
+
 bool autoclose_step(autoclose_state_t *st, const autoclose_cfg_t *cfg, int now_min,
                     gate_position_t pos, bool still, uint32_t tick_s)
 {
@@ -38,11 +44,12 @@ bool autoclose_step(autoclose_state_t *st, const autoclose_cfg_t *cfg, int now_m
     }
     st->open_s += tick_s;
     if (!cfg->enabled || now_min < 0) return false;
-    if (!autoclose_in_window(now_min, cfg->start_min, cfg->end_min)) {
+    uint16_t delay = autoclose_delay(cfg, now_min);
+    if (delay == 0) {
         st->tries = 0;                      /* fresh tries next window */
         return false;
     }
-    if (st->open_s >= (uint32_t)cfg->delay_min * 60 && st->tries < AUTOCLOSE_MAX_TRIES) {
+    if (st->open_s >= (uint32_t)delay * 60 && st->tries < AUTOCLOSE_MAX_TRIES) {
         st->tries++;
         st->open_s = 0;
         return true;

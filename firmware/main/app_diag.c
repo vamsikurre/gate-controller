@@ -36,6 +36,7 @@
  */
 
 #include <string.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -523,7 +524,7 @@ static esp_err_t tuning_save(uint32_t pulse_ms, uint32_t partial_ms)
  * Night auto-close
  * ---------------------------------------------------------------
  * A gate left open (fully or partly) and still for delay_min inside the
- * window gets a CLOSE. The clock is RainMaker's SNTP time in its timezone;
+ * window (or day_delay_min outside it, if set) gets a CLOSE. The clock is RainMaker's SNTP time in its timezone;
  * until it is set nothing is closed. The controller's own obstruction
  * safeguard still guards the move, and after AUTOCLOSE_MAX_TRIES failed
  * closes it leaves the gate alone until the next window (all-day window:
@@ -533,7 +534,7 @@ static esp_err_t tuning_save(uint32_t pulse_ms, uint32_t partial_ms)
  * --------------------------------------------------------------- */
 #define AUTOCLOSE_TICK_S 5
 
-static autoclose_cfg_t s_ac_cfg = { false, 22 * 60, 6 * 60, 5 };
+static autoclose_cfg_t s_ac_cfg = { false, 22 * 60, 6 * 60, 5, 0 };
 static autoclose_state_t s_ac;
 static time_t s_ac_last;            /* wall time of the last auto-close, 0 = none */
 
@@ -541,16 +542,18 @@ static time_t s_ac_last;            /* wall time of the last auto-close, 0 = non
 static bool autoclose_cfg_valid(const autoclose_cfg_t *c)
 {
     return c->start_min < 24 * 60 && c->end_min < 24 * 60 &&
-           c->delay_min >= 1 && c->delay_min <= 120;
+           c->delay_min >= 1 && c->delay_min <= 120 && c->day_delay_min <= 120;
 }
 
 static void autoclose_load(void)
 {
     nvs_handle_t h;
     if (nvs_open(DIAG_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
-        autoclose_cfg_t c;
+        autoclose_cfg_t c = {0};
         size_t n = sizeof(c);
-        if (nvs_get_blob(h, DIAG_NVS_AC_KEY, &c, &n) == ESP_OK && n == sizeof(c) &&
+        /* a blob saved before day_delay_min existed is shorter; it keeps day closing off */
+        if (nvs_get_blob(h, DIAG_NVS_AC_KEY, &c, &n) == ESP_OK &&
+            (n == sizeof(c) || n == offsetof(autoclose_cfg_t, day_delay_min)) &&
             autoclose_cfg_valid(&c)) {
             s_ac_cfg = c;
         }
@@ -607,7 +610,7 @@ static void autoclose_tick(void *arg)
     esp_err_t err = gate_command(GATE_CMD_CLOSE);
     s_ac_last = time(NULL);
     ESP_LOGW(TAG, "Auto-close at %02d:%02d: gate %s for %u min, CLOSE (try %u of %d) -> %s",
-             now / 60, now % 60, gate_get_position_string(), s_ac_cfg.delay_min,
+             now / 60, now % 60, gate_get_position_string(), autoclose_delay(&s_ac_cfg, now),
              s_ac.tries, AUTOCLOSE_MAX_TRIES, esp_err_to_name(err));
 }
 
@@ -837,9 +840,10 @@ static esp_err_t root_get(httpd_req_t *req)
         int now = local_minutes(&t);
         fmt_hhmm(a, sizeof(a), s_ac_cfg.start_min);
         fmt_hhmm(b, sizeof(b), s_ac_cfg.end_min);
-        httpd_resp_sendstr_chunk(req, "<h3>Night auto-close</h3>"
+        httpd_resp_sendstr_chunk(req, "<h3>Auto-close</h3>"
             "<p>Closes the gate if it is left open (fully or partly) and nobody moves it "
-            "for the set time inside the window. Start = end means all day. The gate "
+            "for the set time: one time inside the window (night), another outside it "
+            "(day; 0 = never closes by day). Start = end means all day. The gate "
             "controller's obstruction safeguard still applies; after 3 failed closes "
             "it gives up until the next window (all day: until someone closes the "
             "gate).</p><table>");
@@ -851,11 +855,17 @@ static esp_err_t root_get(httpd_req_t *req)
         }
         const char *st = !s_ac_cfg.enabled ? "off" :
                          now < 0 ? "waiting for clock" :
-                         !autoclose_in_window(now, s_ac_cfg.start_min, s_ac_cfg.end_min) ?
+                         autoclose_delay(&s_ac_cfg, now) == 0 ?
                              "armed, outside the window" :
                          s_ac.tries >= AUTOCLOSE_MAX_TRIES ? "<b>gave up</b> (close failed 3 times)" :
                              "<b>active</b>";
         CHUNK(req, "<tr><td>Auto-close</td><td>%s</td></tr>", st);
+        if (s_ac_cfg.enabled && now >= 0 && autoclose_delay(&s_ac_cfg, now)) {
+            CHUNK(req, "<tr><td>Closes after</td><td>%u min (%s)</td></tr>",
+                  autoclose_delay(&s_ac_cfg, now),
+                  autoclose_in_window(now, s_ac_cfg.start_min, s_ac_cfg.end_min) ?
+                      "night" : "day");
+        }
         if (s_ac.open_s && s_ac_cfg.enabled) {
             CHUNK(req, "<tr><td>Open and still for</td><td>%lum %lus</td></tr>",
                   (unsigned long)(s_ac.open_s / 60), (unsigned long)(s_ac.open_s % 60));
@@ -872,8 +882,11 @@ static esp_err_t root_get(httpd_req_t *req)
                    "Enabled</label>", s_ac_cfg.enabled ? " checked" : "");
         CHUNK(req, "<label>From<input name=start type=time required value='%s'></label>"
                    "<label>Until<input name=end type=time required value='%s'></label>", a, b);
-        CHUNK(req, "<label>Close after minutes open (1-120)<input name=delay type=number "
-                   "min=1 max=120 required value=%u></label>", s_ac_cfg.delay_min);
+        CHUNK(req, "<label>Night: close after minutes open (1-120)<input name=delay "
+                   "type=number min=1 max=120 required value=%u></label>", s_ac_cfg.delay_min);
+        CHUNK(req, "<label>Day (outside the window): close after minutes open (0 = never, "
+                   "0-120)<input name=day type=number min=0 max=120 required value=%u></label>",
+              s_ac_cfg.day_delay_min);
         httpd_resp_sendstr_chunk(req, "<button type=submit>Save auto-close</button></form>");
     }
 
@@ -1133,7 +1146,7 @@ static esp_err_t tune_post(httpd_req_t *req)
 
 static esp_err_t autoclose_post(httpd_req_t *req)
 {
-    char body[200], on[4] = {0}, start[16] = {0}, end[16] = {0}, delay[8] = {0};
+    char body[200], on[4] = {0}, start[16] = {0}, end[16] = {0}, delay[8] = {0}, day[8] = {0};
     if (!body_ok(req, body, sizeof(body))) {
         httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "bad token");
         return ESP_FAIL;
@@ -1142,12 +1155,13 @@ static esp_err_t autoclose_post(httpd_req_t *req)
     httpd_query_key_value(body, "start", start, sizeof(start));
     httpd_query_key_value(body, "end", end, sizeof(end));
     httpd_query_key_value(body, "delay", delay, sizeof(delay));
+    httpd_query_key_value(body, "day", day, sizeof(day));   /* missing = 0, day closing off */
 
     int a = parse_hhmm(start), b = parse_hhmm(end);
-    long d = strtol(delay, NULL, 10);
+    long d = strtol(delay, NULL, 10), dd = strtol(day, NULL, 10);
     esp_err_t err = ESP_ERR_INVALID_ARG;
-    if (a >= 0 && b >= 0 && d >= 1 && d <= 120) {
-        autoclose_cfg_t c = { on[0] == '1', (uint16_t)a, (uint16_t)b, (uint16_t)d };
+    if (a >= 0 && b >= 0 && d >= 1 && d <= 120 && dd >= 0 && dd <= 120) {
+        autoclose_cfg_t c = { on[0] == '1', (uint16_t)a, (uint16_t)b, (uint16_t)d, (uint16_t)dd };
         err = autoclose_save(&c);
     }
 
@@ -1156,12 +1170,15 @@ static esp_err_t autoclose_post(httpd_req_t *req)
         char sa[8], sb[8];
         fmt_hhmm(sa, sizeof(sa), s_ac_cfg.start_min);
         fmt_hhmm(sb, sizeof(sb), s_ac_cfg.end_min);
-        ESP_LOGI(TAG, "Auto-close %s, %s-%s, after %u min", s_ac_cfg.enabled ? "ON" : "off",
-                 sa, sb, s_ac_cfg.delay_min);
-        CHUNK(req, "<p>Saved: auto-close <b>%s</b>, %s to %s, after %u min open.</p>",
-              s_ac_cfg.enabled ? "on" : "off", sa, sb, s_ac_cfg.delay_min);
+        ESP_LOGI(TAG, "Auto-close %s, %s-%s after %u min, else after %u min",
+                 s_ac_cfg.enabled ? "ON" : "off", sa, sb, s_ac_cfg.delay_min,
+                 s_ac_cfg.day_delay_min);
+        CHUNK(req, "<p>Saved: auto-close <b>%s</b>, %s to %s after %u min open, "
+                   "otherwise after %u min (0 = never).</p>",
+              s_ac_cfg.enabled ? "on" : "off", sa, sb, s_ac_cfg.delay_min,
+              s_ac_cfg.day_delay_min);
     } else if (err == ESP_ERR_INVALID_ARG) {
-        httpd_resp_sendstr_chunk(req, "<p>Rejected: times must be HH:MM, minutes 1-120.</p>");
+        httpd_resp_sendstr_chunk(req, "<p>Rejected: times must be HH:MM, night minutes 1-120, day 0-120.</p>");
     } else {
         CHUNK(req, "<p>Failed: %s</p>", esp_err_to_name(err));
     }
